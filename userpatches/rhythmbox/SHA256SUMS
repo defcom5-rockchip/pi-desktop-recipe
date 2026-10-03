@@ -1,0 +1,3 @@
+e547f599698c5f7ab2e7ff716bdb22013275774b2c24b0e387f628b6c8257936  rhythmbox_3.5.1-1~pd3_arm64.deb
+6da069a96a0bd5ea0105d8a915e7e06f04efc4b911e2fd130a2f6d2fbd5c924b  patches/0001-prefer-dark-theme.patch
+2e4bb97fbfb823f5da154d6cbcbf145a7a43bd371946fc958c496f0f517e8b37  build-rhythmbox-deb.sh
