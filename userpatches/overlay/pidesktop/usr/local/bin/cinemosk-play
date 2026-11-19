@@ -5,7 +5,7 @@
 # Folder copies: give it the film's folder at any level (the folder the disc was copied into, a FullDisc/<TITLE> layout, the
 # VIDEO_TS or BDMV folder itself) or a VIDEO_TS.IFO file. It looks up to four folders down, skips NAS recycle bins and
 # folders that hold only IFO files, and plays every disc it finds in name order (Disc 1, Disc 2, ...). mpv picks the longest title.
-# Discs in a drive: --disc [device] (default: the first optical drive with a DVD or Blu-ray in it), a /dev/sr* device, a
+# Discs in a drive: --disc [device] (or no arguments; default: the first optical drive with a DVD or Blu-ray), a /dev/sr* device, a
 # dvd:// or bd:// address, or the folder where the desktop mounted a video disc (Dolphin's Devices panel). A DVD is played
 # through the drive, so an encrypted DVD can be decrypted; a Blu-ray from the mounted disc (mounted the way the file manager
 # does it), because Java (BD-J) menus read their files from it. Each starts in the disc's own menu (mpv 0.42: arrows,
@@ -24,6 +24,7 @@ set -u
 DRY=0; MENU=1; args=()
 for a in "$@"; do case $a in --dry-run) DRY=1 ;; --no-menu) MENU=0 ;; *) args+=("$a") ;; esac; done   # anywhere on the line
 set -- "${args[@]}"
+[ $# -gt 0 ] || set -- --disc   # no arguments (the app-menu entry with no file): the disc in the drive
 MAXDISCS=8
 DVDCSS_INSTALLER=/usr/local/sbin/pidesktop-install-app
 BDJ_JAVA=/usr/lib/jvm/java-21-openjdk-arm64
