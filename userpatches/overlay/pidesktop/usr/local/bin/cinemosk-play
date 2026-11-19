@@ -9,7 +9,8 @@
 # dvd:// or bd:// address, or the folder where the desktop mounted a video disc (Dolphin's Devices panel). A DVD is played
 # through the drive, so an encrypted DVD can be decrypted; a Blu-ray from the mounted disc (mounted the way the file manager
 # does it), because Java (BD-J) menus read their files from it. Each starts in the disc's own menu (mpv 0.42: arrows,
-# Enter and the mouse drive the menu; Ctrl+M returns to it). --no-menu starts the longest title instead, as folder copies
+# Enter and the mouse drive the menu; Ctrl+M jumps to the top menu; many Blu-rays start the film and keep their menu in the
+# pop-up, Ctrl+Shift+M, which an on-screen tip names). --no-menu starts the longest title instead, as folder copies
 # do. The drive goes into each disc's own address (dvd://menu//dev/sr0), so nothing carries over to other items. A data
 # disc (DVD-R, BD-R with folder copies on it) is searched like any other folder; an audio CD or a blank disc gets a message.
 # Commercial DVDs need libdvdcss, which Plaid Pi does not ship: the first time, this offers to build it on this computer
@@ -185,6 +186,9 @@ while [ $# -gt 0 ]; do a=$1; shift
 done
 [ ${#items[@]} -gt 0 ] || exit 1
 if [ ${#items[@]} -gt $MAXDISCS ]; then tell "${#items[@]} discs selected. Open one film's folder instead."; exit 1; fi   # the per-folder cap above, applied to the whole selection
-if [ $DRY = 1 ]; then [ -n "${WOULD_MOUNT:-}" ] && printf 'with: the Blu-ray mounted first (udisks), played from the mount\n'; [ -n "${JAVA_HOME:-}" ] && printf 'with: JAVA_HOME=%s\n' "$JAVA_HOME"; [ $MENU = 0 ] && printf 'with: --disc-menu=no\n'; printf 'play: %s\n' "${items[@]}"; exit 0; fi
+# Many Blu-rays start the film and keep their menu in the pop-up: name the keys on screen for 8 s when one starts with menus.
+BDTIP=(); if [ $MENU = 1 ]; then for it in "${items[@]}"; do case $it in bd://menu/*)
+  BDTIP=(--osd-playing-msg='Blu-ray menu: Ctrl+Shift+M    Top menu: Ctrl+M' --osd-playing-msg-duration=8000); break ;; esac; done; fi
+if [ $DRY = 1 ]; then [ -n "${WOULD_MOUNT:-}" ] && printf 'with: the Blu-ray mounted first (udisks), played from the mount\n'; [ ${#BDTIP[@]} -gt 0 ] && printf 'with: on-screen tip: %s\n' "${BDTIP[0]#--osd-playing-msg=}"; [ -n "${JAVA_HOME:-}" ] && printf 'with: JAVA_HOME=%s\n' "$JAVA_HOME"; [ $MENU = 0 ] && printf 'with: --disc-menu=no\n'; printf 'play: %s\n' "${items[@]}"; exit 0; fi
 NOMENU=(); [ $MENU = 0 ] && NOMENU=(--disc-menu=no)   # --no-menu wins over a disc-menu=yes in the user's mpv.conf
-exec mpv --player-operation-mode=pseudo-gui --fs "${NOMENU[@]}" -- "${items[@]}"
+exec mpv --player-operation-mode=pseudo-gui --fs "${NOMENU[@]}" "${BDTIP[@]}" -- "${items[@]}"
