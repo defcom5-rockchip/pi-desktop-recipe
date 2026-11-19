@@ -54,7 +54,7 @@ at build time, or is a pre-built input attached to a GitHub release of this repo
 | `userpatches/gst-plugins-good/` | The 4.5–6.0 record: the upstream flacparse patch and the script that rebuilt Ubuntu's `gst-plugins-good1.0 1.28.2-2ubuntu0.4` as `+pd1`. 6.5 ships GStreamer 1.28.9 from `userpatches/backports-2026-11/` instead. |
 | `userpatches/backports-2026-11/` | The script (`run-backports.sh`) and the patched source packages (`sources/*/*.dsc` + `.debian.tar.xz`) that built 6.5's mpv 0.42, libplacebo 7.387, libdvdread 7.1.1 and GStreamer 1.28.9 packages in an arm64 Ubuntu 26.04 chroot; its README lists the per-package changes. |
 | `userpatches/staged-experiments/` | Notes and patches from the 4K@120 investigation. Not part of the build (the framework ignores this directory); kept as the record behind kernel patches 0007–0011. |
-| `userpatches/INPUTS.sha256` | Checksums of the 63 pre-built inputs, with the path each one belongs at under `userpatches/`. |
+| `userpatches/INPUTS.sha256` | Checksums of the 65 pre-built inputs, with the path each one belongs at under `userpatches/`. |
 | `fetch-inputs.sh` | Downloads the pre-built inputs into place and verifies them. |
 | `kernel-config/config-6.1.191-vendor-rk35xx` | `/boot/config-6.1.191-vendor-rk35xx` of the 6.5 release image (the config the shipped kernel was actually built with). `config-6.1.189-vendor-rk35xx` is the 5.0–6.0 kernel's, `config-6.1.172-vendor-rk35xx` the 4.0 kernel's. |
 | `manifest/packages-6.5-kde.tsv` | `dpkg-query -W` of the 6.5 release image (Orange Pi 5 Plus, KDE), read from the image file: every package installed in the image, with its version. `packages-6.0.tsv` (5B, GNOME), `packages-6.0-kde.tsv`, `-5.5`, `-5.0` and `-4.0` are the earlier lists. |
@@ -139,10 +139,11 @@ GNOME); `PIDESKTOP_GPU_STACK=panthor|mali|mesa` picks the GPU stack (KDE default
 
 ## Build inputs
 
-63 pre-built files are not in git (`.gitignore` keeps them out): 60 `.deb` packages under
+65 pre-built files are not in git (`.gitignore` keeps them out): 60 `.deb` packages under
 `userpatches/overlay/pidesktop/debs/`, the patched `libmali-hook.so.1.9.0` under `overlay/pidesktop/gpu/`,
-`libpidesktop-ffmali.so.1` under `overlay/pidesktop/firefox/ffmali/`, and the screensaver video under
-`overlay/pidesktop/usr/share/pi-desktop/screensaver/`; about 107 MB together. They are published as the GitHub
+`libpidesktop-ffmali.so.1` under `overlay/pidesktop/firefox/ffmali/`, the screensaver video under
+`overlay/pidesktop/usr/share/pi-desktop/screensaver/`, and the Orange Pi 5 Plus boot blobs (DDR init v1.24 and BL31 v1.56
+from rockchip-linux/rkbin) under `userpatches/rkbin/`; about 107 MB together. They are published as the GitHub
 release **`inputs-6.5`** of this repository, and `fetch-inputs.sh` fetches them into place (GitHub stores release
 assets with `~` in the name replaced by `.`, so the script requests `pipewire_1.6.10-1.pd55_arm64.deb` and saves it
 under its real name). `userpatches/INPUTS.sha256` is in `sha256sum` format, so

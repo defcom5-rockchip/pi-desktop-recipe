@@ -7,6 +7,9 @@ inputs/
 *.so
 *.so.*
 *.ko
+# the 5 Plus boot blobs from rockchip-linux/rkbin are inputs too (userpatches/rkbin/SOURCE.txt)
+userpatches/rkbin/*.bin
+userpatches/rkbin/*.elf
 
 # Scratch produced by fetch-inputs.sh or the build scripts
 *.part
