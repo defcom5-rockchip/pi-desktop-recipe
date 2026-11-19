@@ -1,0 +1,9 @@
+Rockchip RK3588 boot blobs for the Orange Pi 5 Plus, used instead of Armbian's rkbin (which stops at DDR v1.20 / BL31 v1.51).
+Tested on the 5 Plus 2026-11-18. Build inputs: fetched by fetch-inputs.sh and checked against INPUTS.sha256, not kept in git.
+Source: https://github.com/rockchip-linux/rkbin at 3e288fe814e059dd06833495f845cab04ac20a5c (2026-06-26), bin/rk35/.
+Rockchip pairs these two in RKBOOT/RK3588MINIALL.ini (DDR) and RKTRUST/RK3588TRUST.ini (BL31) at that commit.
+- rk3588_ddr_lp4_2112MHz_lp5_2400MHz_v1.24.bin  git blob 213e5ec073cea691de4edf1011c44f98c0db3d7c, "DDR a4ba73facc ... fwver: v1.24"
+- rk3588_bl31_v1.56.elf                         git blob 5133d07566cb4605cc57b49865f6042bf856ddf3, "v2.3-975-g6c06d3bad ... fwver: v1.56"
+Release notes: doc/release/RK3588_EN.md (DDR v1.21-v1.24: training stability, v1.23 "important" MR4 derate at high
+temperature, v1.24 PRBS/RX VREF/1-CS >= 3 GB fix; BL31 v1.49-v1.56: suspend UART, BUSCRU_SRST save/restore, aclk_vop_root).
+License: Rockchip's rkbin redistribution terms (binary-only).
