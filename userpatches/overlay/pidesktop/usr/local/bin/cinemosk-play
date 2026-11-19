@@ -85,6 +85,14 @@ bd_root(){ local dev=$1 mnt
   if [ -z "$mnt" ] && [ $DRY = 0 ] && command -v udisksctl >/dev/null; then
     udisksctl mount -b "$dev" --no-user-interaction >/dev/null 2>&1; mnt=$(findmnt -no TARGET -S "$dev" 2>/dev/null | head -n 1); fi
   [ -n "$mnt" ] && [ -d "$mnt/BDMV" ] && printf '%s' "$mnt"; }
+# Bought Blu-rays are encrypted (AACS folder at the top). Plaid Pi ships libaacs without keys, so they only play where a decryption
+# library for libbluray (LIBAACS_PATH) or a libaacs key database (KEYDB.cfg) has been set up on the computer. 0 = one is set up.
+bd_can_decrypt(){ local f
+  if [ -n "${LIBAACS_PATH:-}" ]; then
+    if [[ $LIBAACS_PATH == */* ]]; then compgen -G "$LIBAACS_PATH*" >/dev/null && return 0
+    else ldconfig -p 2>/dev/null | grep -q -F "/$LIBAACS_PATH.so" && return 0; fi; fi
+  for f in "${XDG_CONFIG_HOME:-${HOME:-/nonexistent}/.config}/aacs/KEYDB.cfg" /etc/xdg/aacs/KEYDB.cfg; do [ -s "$f" ] && return 0; done
+  return 1; }
 # A burned disc (DVD±R/RW, DVD-RAM, BD-R/RE) can hold a film or just files. Look at it, mounting it the way the file manager
 # does (udisks, no password) if needed: "video", "data:<mount>" or "unknown". Pressed discs (DVD-ROM, BD-ROM) count as video.
 disc_content(){ local dev=$1 p mnt
@@ -138,6 +146,8 @@ queue_drive(){ local dev=$1 kind c; kind=$(disc_kind "$dev")
            # without the full Java 21 (it would claim the menu and fail): then the longest title. Tested 2026-11-19 from
            # Cinemosk with a bought Warner Blu-ray: BD-J pop-up menu, scene selection, chapter jump.
            local root; root=$(bd_root "$dev")
+           if [ -n "$root" ] && [ -d "$root/AACS" ] && ! bd_can_decrypt; then
+             tell "This Blu-ray is encrypted, as bought Blu-rays are, and Plaid Pi cannot decrypt it. Home-made Blu-rays play."; return 1; fi
            if [ -z "$root" ]; then root=$dev; [ $DRY = 1 ] && WOULD_MOUNT=1; fi   # not mounted: the drive itself (a real run mounts it)
            if [ $MENU = 1 ] && { ! bdj_module || bdj_ready; }; then bdj_ready && export JAVA_HOME=$BDJ_JAVA; items+=("bd://menu/$root")
            else items+=("bd://longest/$root"); fi ;;
