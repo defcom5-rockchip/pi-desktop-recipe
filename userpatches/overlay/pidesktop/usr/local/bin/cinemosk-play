@@ -76,7 +76,7 @@ no_disc_reason(){ local d k msg="No optical drive found."
 # a video disc mounted by the desktop: VIDEO_TS/VIDEO_TS.IFO or BDMV/index.bdmv at the top of the mount
 is_video_disc_root(){ [ -n "$(find "$1" -mindepth 2 -maxdepth 2 \( -ipath '*/VIDEO_TS/VIDEO_TS.IFO' -o -ipath '*/BDMV/index.bdmv' \) -print -quit 2>/dev/null)" ]; }
 bdj_module(){ compgen -G '/usr/share/java/libbluray-j2se-*.jar' >/dev/null; }
-bdj_ready(){ bdj_module && [ -e "$BDJ_JAVA/lib/server/libjvm.so" ]; }
+bdj_ready(){ bdj_module && [ -e "$BDJ_JAVA/lib/server/libjvm.so" ] && [ -e "$BDJ_JAVA/lib/libawt_xawt.so" ]; }   # BD-J draws with AWT: the full JRE
 # A burned disc (DVD±R/RW, DVD-RAM, BD-R/RE) can hold a film or just files. Look at it, mounting it the way the file manager
 # does (udisks, no password) if needed: "video", "data:<mount>" or "unknown". Pressed discs (DVD-ROM, BD-ROM) count as video.
 disc_content(){ local dev=$1 p mnt
