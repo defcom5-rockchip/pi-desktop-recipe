@@ -89,7 +89,7 @@ case $APP in
 	chromium)    PKGS="chromium chromium-sandbox"; BIN=/usr/bin/chromium; DESKTOP=chromium.desktop
 	             APT_REC=(--no-install-recommends) ;;   # as the GNOME image installs it: no GNOME notification daemon or printer tool
 	dvdcss)      PKGS=libdvd-pkg;  BIN=/usr/lib/aarch64-linux-gnu/libdvdcss.so.2; DESKTOP="" ;;   # a library, not a binary: present() tests -e
-	bdj)         PKGS="libbluray-bdj openjdk-21-jre-headless"; BIN=/usr/lib/jvm/java-21-openjdk-arm64/lib/server/libjvm.so; DESKTOP="" ;;   # a jar + Java 21
+	bdj)         PKGS="libbluray-bdj openjdk-21-jre"; BIN=/usr/lib/jvm/java-21-openjdk-arm64/lib/libawt_xawt.so; DESKTOP="" ;;   # a jar + the FULL Java 21: BD-J menus draw with AWT (libawt_xawt.so); with -headless the menu stays black
 	--check-key) fetch_vscodium_key "$(mktemp)"; exit $? ;;
 	*)           echo "usage: pidesktop-install-app <libreoffice|gimp|inkscape|thunderbird|vscodium|firefox|chromium|dvdcss|bdj>" >&2; exit 2 ;;
 esac

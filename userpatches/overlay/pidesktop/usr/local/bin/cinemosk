@@ -33,10 +33,12 @@ def dvdcss_installed():
 
 
 BDJ_JVM = "/usr/lib/jvm/java-21-openjdk-arm64/lib/server/libjvm.so"   # libbluray 1.4's BD-J needs Java 23 or older
+BDJ_AWT = "/usr/lib/jvm/java-21-openjdk-arm64/lib/libawt_xawt.so"   # BD-J menus draw with AWT: the full JRE, not -headless
 
 
 def bdj_installed():
-    return bool(glob.glob("/usr/share/java/libbluray-j2se-*.jar")) and os.path.exists(BDJ_JVM)
+    return (bool(glob.glob("/usr/share/java/libbluray-j2se-*.jar")) and os.path.exists(BDJ_JVM)
+            and os.path.exists(BDJ_AWT))
 
 # The settings contract shared with the mpv script (2026-11-14): key, values, default, in the order they are written.
 # A missing key or an unknown value reads as the default, unknown keys are ignored, and every change writes all keys.
