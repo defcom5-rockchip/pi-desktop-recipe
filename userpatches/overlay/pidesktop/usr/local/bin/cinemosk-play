@@ -95,6 +95,30 @@ bd_can_decrypt(){ local f
     else ldconfig -p 2>/dev/null | grep -q -F "/$LIBAACS_PATH.so" && return 0; fi; fi
   for f in "${XDG_CONFIG_HOME:-${HOME:-/nonexistent}/.config}/aacs/KEYDB.cfg" /etc/xdg/aacs/KEYDB.cfg; do [ -s "$f" ] && return 0; done
   return 1; }
+# The Blu-ray region this computer plays as (a, b or c), from its time zone. libbluray's own default is B (Europe), so
+# without this a disc locked to region A (the Americas, East and Southeast Asia) or C (mainland China, South and Central
+# Asia, Russia) refuses to play. CINEMOSK_BLURAY_REGION=a|b|c overrides it.
+bd_region(){ local r=${CINEMOSK_BLURAY_REGION:-} z
+  case ${r,,} in a|b|c) printf '%s' "${r,,}"; return ;; esac
+  z=$(readlink /etc/localtime 2>/dev/null); z=${z#*zoneinfo/}; z=${z#posix/}; z=${z#right/}
+  [ -n "$z" ] || z=$(cat /etc/timezone 2>/dev/null)
+  case $z in
+    America/*|US/*|Canada/*|Brazil/*|Mexico/*|Chile/*|Cuba|Jamaica|Navajo|Pacific/Honolulu|Pacific/Guam|Pacific/Saipan|\
+    Pacific/Pago_Pago|Asia/Tokyo|Japan|Asia/Seoul|ROK|Asia/Taipei|ROC|Asia/Hong_Kong|Hongkong|Asia/Macau|Asia/Manila|\
+    Asia/Singapore|Singapore|Asia/Kuala_Lumpur|Asia/Kuching|Asia/Bangkok|Asia/Jakarta|Asia/Makassar|Asia/Jayapura|\
+    Asia/Pontianak|Asia/Ho_Chi_Minh|Asia/Saigon|Asia/Phnom_Penh|Asia/Vientiane|Asia/Yangon|Asia/Rangoon|Asia/Brunei|Asia/Dili)
+      r=a ;;
+    Asia/Shanghai|Asia/Urumqi|Asia/Chongqing|Asia/Chungking|Asia/Harbin|Asia/Kashgar|PRC|Asia/Kolkata|Asia/Calcutta|\
+    Asia/Karachi|Asia/Dhaka|Asia/Dacca|Asia/Kathmandu|Asia/Katmandu|Asia/Colombo|Asia/Thimphu|Asia/Thimbu|Asia/Kabul|\
+    Asia/Almaty|Asia/Qostanay|Asia/Qyzylorda|Asia/Aqtobe|Asia/Aqtau|Asia/Atyrau|Asia/Oral|Asia/Tashkent|Asia/Samarkand|\
+    Asia/Bishkek|Asia/Dushanbe|Asia/Ashgabat|Asia/Ulaanbaatar|Asia/Hovd|Asia/Choibalsan|Europe/Moscow|Europe/Kaliningrad|\
+    Europe/Samara|Europe/Volgograd|Europe/Kirov|Europe/Astrakhan|Europe/Saratov|Europe/Ulyanovsk|W-SU|Asia/Yekaterinburg|\
+    Asia/Omsk|Asia/Novosibirsk|Asia/Barnaul|Asia/Tomsk|Asia/Novokuznetsk|Asia/Krasnoyarsk|Asia/Irkutsk|Asia/Chita|\
+    Asia/Yakutsk|Asia/Khandyga|Asia/Vladivostok|Asia/Ust-Nera|Asia/Magadan|Asia/Sakhalin|Asia/Srednekolymsk|\
+    Asia/Kamchatka|Asia/Anadyr)
+      r=c ;;
+    *) r=b ;;   # Europe, Africa, the Middle East, Australia and New Zealand (and libbluray's own default)
+  esac; printf '%s' "$r"; }
 # A burned disc (DVD±R/RW, DVD-RAM, BD-R/RE) can hold a film or just files. Look at it, mounting it the way the file manager
 # does (udisks, no password) if needed: "video", "data:<mount>" or "unknown". Pressed discs (DVD-ROM, BD-ROM) count as video.
 disc_content(){ local dev=$1 p mnt
@@ -151,6 +175,7 @@ queue_drive(){ local dev=$1 kind c; kind=$(disc_kind "$dev")
            if [ -n "$root" ] && [ -d "$root/AACS" ] && ! bd_can_decrypt; then
              tell "This Blu-ray is encrypted, as bought Blu-rays are, and Plaid Pi cannot decrypt it. Home-made Blu-rays play."; return 1; fi
            if [ -z "$root" ]; then root=$dev; [ $DRY = 1 ] && WOULD_MOUNT=1; fi   # not mounted: the drive itself (a real run mounts it)
+           BDREGION=$(bd_region)
            if [ $MENU = 1 ] && { ! bdj_module || bdj_ready; }; then bdj_ready && export JAVA_HOME=$BDJ_JAVA; items+=("bd://menu/$root")
            else items+=("bd://longest/$root"); fi ;;
     dvd)   if ! have_dvdcss && ! offer_dvdcss; then tell "Playing without the DVD decryption library: a home-made DVD plays, a bought one will not (Cinemosk > Disc support installs it)."; fi
@@ -172,7 +197,7 @@ while [ $# -gt 0 ]; do a=$1; shift
     --disc) if [[ ${1:-} == /dev/* ]]; then dev=$1; shift; else dev=$(first_disc_drive) || { tell "$(no_disc_reason)"; continue; }; fi
             queue_drive "$dev"; continue ;;
     dvd://*|dvdnav://*) [ $DRY = 0 ] && ! have_dvdcss && offer_dvdcss >/dev/null; items+=("$a"); continue ;;
-    bd://*|bluray://*) items+=("$a"); continue ;;
+    bd://*|bluray://*) items+=("$a"); BDREGION=$(bd_region); continue ;;
   esac
   if [ -b "$a" ]; then queue_drive "$a"; continue; fi
   if [ -d "$a" ]; then
@@ -189,6 +214,7 @@ if [ ${#items[@]} -gt $MAXDISCS ]; then tell "${#items[@]} discs selected. Open 
 # Many Blu-rays start the film and keep their menu in the pop-up: name the keys on screen for 8 s when one starts with menus.
 BDTIP=(); if [ $MENU = 1 ]; then for it in "${items[@]}"; do case $it in bd://menu/*)
   BDTIP=(--osd-playing-msg='Blu-ray menu: Ctrl+Shift+M    Top menu: Ctrl+M' --osd-playing-msg-duration=8000); break ;; esac; done; fi
-if [ $DRY = 1 ]; then [ -n "${WOULD_MOUNT:-}" ] && printf 'with: the Blu-ray mounted first (udisks), played from the mount\n'; [ ${#BDTIP[@]} -gt 0 ] && printf 'with: on-screen tip: %s\n' "${BDTIP[0]#--osd-playing-msg=}"; [ -n "${JAVA_HOME:-}" ] && printf 'with: JAVA_HOME=%s\n' "$JAVA_HOME"; [ $MENU = 0 ] && printf 'with: --disc-menu=no\n'; printf 'play: %s\n' "${items[@]}"; exit 0; fi
+if [ $DRY = 1 ]; then [ -n "${WOULD_MOUNT:-}" ] && printf 'with: the Blu-ray mounted first (udisks), played from the mount\n'; [ -n "${BDREGION:-}" ] && printf 'with: Blu-ray region %s\n' "${BDREGION^^}"; [ ${#BDTIP[@]} -gt 0 ] && printf 'with: on-screen tip: %s\n' "${BDTIP[0]#--osd-playing-msg=}"; [ -n "${JAVA_HOME:-}" ] && printf 'with: JAVA_HOME=%s\n' "$JAVA_HOME"; [ $MENU = 0 ] && printf 'with: --disc-menu=no\n'; printf 'play: %s\n' "${items[@]}"; exit 0; fi
 NOMENU=(); [ $MENU = 0 ] && NOMENU=(--disc-menu=no)   # --no-menu wins over a disc-menu=yes in the user's mpv.conf
-exec mpv --player-operation-mode=pseudo-gui --fs "${NOMENU[@]}" "${BDTIP[@]}" -- "${items[@]}"
+BDREG=(); [ -n "${BDREGION:-}" ] && BDREG=(--bluray-region="$BDREGION")   # libbluray would otherwise play as region B
+exec mpv --player-operation-mode=pseudo-gui --fs "${NOMENU[@]}" "${BDTIP[@]}" "${BDREG[@]}" -- "${items[@]}"
