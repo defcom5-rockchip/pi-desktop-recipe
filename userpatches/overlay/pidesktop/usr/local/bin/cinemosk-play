@@ -6,8 +6,9 @@
 # VIDEO_TS or BDMV folder itself) or a VIDEO_TS.IFO file. It looks up to four folders down, skips NAS recycle bins and
 # folders that hold only IFO files, and plays every disc it finds in name order (Disc 1, Disc 2, ...). mpv picks the longest title.
 # Discs in a drive: --disc [device] (default: the first optical drive with a DVD or Blu-ray in it), a /dev/sr* device, a
-# dvd:// or bd:// address, or the folder where the desktop mounted a video disc (Dolphin's Devices panel). The disc is
-# played through the drive, so an encrypted DVD can be decrypted, and it starts in the disc's own menu (mpv 0.42: arrows,
+# dvd:// or bd:// address, or the folder where the desktop mounted a video disc (Dolphin's Devices panel). A DVD is played
+# through the drive, so an encrypted DVD can be decrypted; a Blu-ray from the mounted disc (mounted the way the file manager
+# does it), because Java (BD-J) menus read their files from it. Each starts in the disc's own menu (mpv 0.42: arrows,
 # Enter and the mouse drive the menu; Ctrl+M returns to it). --no-menu starts the longest title instead, as folder copies
 # do. The drive goes into each disc's own address (dvd://menu//dev/sr0), so nothing carries over to other items. A data
 # disc (DVD-R, BD-R with folder copies on it) is searched like any other folder; an audio CD or a blank disc gets a message.
@@ -77,6 +78,13 @@ no_disc_reason(){ local d k msg="No optical drive found."
 is_video_disc_root(){ [ -n "$(find "$1" -mindepth 2 -maxdepth 2 \( -ipath '*/VIDEO_TS/VIDEO_TS.IFO' -o -ipath '*/BDMV/index.bdmv' \) -print -quit 2>/dev/null)" ]; }
 bdj_module(){ compgen -G '/usr/share/java/libbluray-j2se-*.jar' >/dev/null; }
 bdj_ready(){ bdj_module && [ -e "$BDJ_JAVA/lib/server/libjvm.so" ] && [ -e "$BDJ_JAVA/lib/libawt_xawt.so" ]; }   # BD-J draws with AWT: the full JRE
+# Where the Blu-ray in drive $1 is mounted, mounting it the way the file manager does (udisks, no password) if needed. Empty =
+# not mounted (no udisks, refused, or a dry run). A video Blu-ray has a BDMV folder at the top.
+bd_root(){ local dev=$1 mnt
+  mnt=$(findmnt -no TARGET -S "$dev" 2>/dev/null | head -n 1)
+  if [ -z "$mnt" ] && [ $DRY = 0 ] && command -v udisksctl >/dev/null; then
+    udisksctl mount -b "$dev" --no-user-interaction >/dev/null 2>&1; mnt=$(findmnt -no TARGET -S "$dev" 2>/dev/null | head -n 1); fi
+  [ -n "$mnt" ] && [ -d "$mnt/BDMV" ] && printf '%s' "$mnt"; }
 # A burned disc (DVD±R/RW, DVD-RAM, BD-R/RE) can hold a film or just files. Look at it, mounting it the way the file manager
 # does (udisks, no password) if needed: "video", "data:<mount>" or "unknown". Pressed discs (DVD-ROM, BD-ROM) count as video.
 disc_content(){ local dev=$1 p mnt
@@ -124,11 +132,15 @@ queue_drive(){ local dev=$1 kind c; kind=$(disc_kind "$dev")
   c=$(disc_content "$dev")
   case $c in data:*) queue_folder "${c#data:}"; return ;; esac   # files, not a film: look for folder copies on it
   case $kind in
-    bd)    # Menus by default: plain menus need nothing, and mpv plays the film without a Java menu it cannot run, unless the
-           # BD-J module is installed without Java 21 (it would claim the menu and fail): then the longest title. Not tested
-           # with a disc yet.
-           if [ $MENU = 1 ] && { ! bdj_module || bdj_ready; }; then bdj_ready && export JAVA_HOME=$BDJ_JAVA; items+=("bd://menu/$dev")
-           else items+=("bd://longest/$dev"); fi ;;
+    bd)    # Played from the mounted disc, not the raw drive: on Java 21, BD-J menus read their files through libbluray's
+           # on-demand cache, which never fills from a raw UDF drive (a Warner menu spins forever). Menus by default: plain
+           # menus need nothing, and mpv plays the film without a Java menu it cannot run, unless the BD-J module is installed
+           # without the full Java 21 (it would claim the menu and fail): then the longest title. Tested 2026-11-19 from
+           # Cinemosk with a bought Warner Blu-ray: BD-J pop-up menu, scene selection, chapter jump.
+           local root; root=$(bd_root "$dev")
+           if [ -z "$root" ]; then root=$dev; [ $DRY = 1 ] && WOULD_MOUNT=1; fi   # not mounted: the drive itself (a real run mounts it)
+           if [ $MENU = 1 ] && { ! bdj_module || bdj_ready; }; then bdj_ready && export JAVA_HOME=$BDJ_JAVA; items+=("bd://menu/$root")
+           else items+=("bd://longest/$root"); fi ;;
     dvd)   if ! have_dvdcss && ! offer_dvdcss; then tell "Playing without the DVD decryption library: a home-made DVD plays, a bought one will not (Cinemosk > Disc support installs it)."; fi
            if [ $MENU = 1 ]; then items+=("dvd://menu/$dev"); else items+=("dvd://longest/$dev"); fi ;;
   esac; }
@@ -162,6 +174,6 @@ while [ $# -gt 0 ]; do a=$1; shift
 done
 [ ${#items[@]} -gt 0 ] || exit 1
 if [ ${#items[@]} -gt $MAXDISCS ]; then tell "${#items[@]} discs selected. Open one film's folder instead."; exit 1; fi   # the per-folder cap above, applied to the whole selection
-if [ $DRY = 1 ]; then [ -n "${JAVA_HOME:-}" ] && printf 'with: JAVA_HOME=%s\n' "$JAVA_HOME"; [ $MENU = 0 ] && printf 'with: --disc-menu=no\n'; printf 'play: %s\n' "${items[@]}"; exit 0; fi
+if [ $DRY = 1 ]; then [ -n "${WOULD_MOUNT:-}" ] && printf 'with: the Blu-ray mounted first (udisks), played from the mount\n'; [ -n "${JAVA_HOME:-}" ] && printf 'with: JAVA_HOME=%s\n' "$JAVA_HOME"; [ $MENU = 0 ] && printf 'with: --disc-menu=no\n'; printf 'play: %s\n' "${items[@]}"; exit 0; fi
 NOMENU=(); [ $MENU = 0 ] && NOMENU=(--disc-menu=no)   # --no-menu wins over a disc-menu=yes in the user's mpv.conf
 exec mpv --player-operation-mode=pseudo-gui --fs "${NOMENU[@]}" -- "${items[@]}"
