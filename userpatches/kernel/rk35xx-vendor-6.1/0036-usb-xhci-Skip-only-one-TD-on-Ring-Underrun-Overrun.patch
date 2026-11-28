@@ -1,0 +1,56 @@
+From fe1ccba52a8d9e0ccc5d81ffe1938fc51d7a3e71 Mon Sep 17 00:00:00 2001
+From: Michal Pecio <michal.pecio@gmail.com>
+Date: Thu, 6 Mar 2025 16:49:46 +0200
+Subject: [PATCH] usb: xhci: Skip only one TD on Ring Underrun/Overrun
+
+[ Upstream commit fe1ccba52a8d9e0ccc5d81ffe1938fc51d7a3e71 ]
+
+If skipping is deferred to events other than Missed Service Error itsef,
+it means we are running on an xHCI 1.0 host and don't know how many TDs
+were missed until we reach some ordinary transfer completion event.
+
+And in case of ring xrun, we can't know where the xrun happened either.
+
+If we skip all pending TDs, we may prematurely give back TDs added after
+the xrun had occurred, risking data loss or buffer UAF by the xHC.
+
+If we skip none, a driver may become confused and stop working when all
+its URBs are missed and appear to be "in flight" forever.
+
+Skip exactly one TD on each xrun event - the first one that was missed,
+as we can now be sure that the HC has finished processing it. Provided
+that one more TD is queued before any subsequent doorbell ring, it will
+become safe to skip another TD by the time we get an xrun again.
+
+Signed-off-by: Michal Pecio <michal.pecio@gmail.com>
+Signed-off-by: Mathias Nyman <mathias.nyman@linux.intel.com>
+Link: https://lore.kernel.org/r/20250306144954.3507700-8-mathias.nyman@linux.intel.com
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+[ Backport to the 6.1.y Rockchip vendor tree (6.1.191):
+  'return 0' is 'goto event_done'. ]
+Assisted-by: LLM
+---
+ drivers/usb/host/xhci-ring.c | 12 changed lines
+
+diff --git a/drivers/usb/host/xhci-ring.c b/drivers/usb/host/xhci-ring.c
+--- a/drivers/usb/host/xhci-ring.c
++++ b/drivers/usb/host/xhci-ring.c
+@@ -2975,6 +2975,18 @@ static int handle_tx_event(struct xhci_h
+ 					goto event_done;
+ 
+ 				skip_isoc_td(xhci, td, ep, status);
++
++				if (ring_xrun_event && !list_empty(&ep_ring->td_list)) {
++					/*
++					 * If we are here, we are on xHCI 1.0 host with no
++					 * idea how many TDs were missed or where the xrun
++					 * occurred. New TDs may have been added after the
++					 * xrun, so skip only one TD to be safe.
++					 */
++					xhci_dbg(xhci, "Skipped one TD for slot %u ep %u",
++						 slot_id, ep_index);
++					goto event_done;
++				}
+ 				goto cleanup;
+ 			}
+ 

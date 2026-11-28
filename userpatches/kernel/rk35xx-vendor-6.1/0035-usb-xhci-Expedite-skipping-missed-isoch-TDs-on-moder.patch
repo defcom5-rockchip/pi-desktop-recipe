@@ -1,0 +1,108 @@
+From d0b619599e52fe3e1454f7d151dedf2b194f61d8 Mon Sep 17 00:00:00 2001
+From: Michal Pecio <michal.pecio@gmail.com>
+Date: Thu, 6 Mar 2025 16:49:45 +0200
+Subject: [PATCH] usb: xhci: Expedite skipping missed isoch TDs on modern HCs
+
+[ Upstream commit d0b619599e52fe3e1454f7d151dedf2b194f61d8 ]
+
+xHCI spec rev. 1.0 allowed the TRB pointer of Missed Service events
+to be NULL. Having no idea which of the queued TDs were missed and
+which are waiting, we can only set a flag to skip missed TDs later.
+
+But HCs are also allowed to give us pointer to the last missed TRB,
+and this became mandatory in spec rev. 1.1 and later.
+
+Use this pointer, if available, to immediately skip all missed TDs.
+This reduces latency and risk of skipping-related bugs, because we
+can now leave the skip flag cleared for future events.
+
+Handle Missed Service Error events as 'error mid TD', if applicable,
+because rev. 1.0 spec excplicitly says so in notes to 4.10.3.2 and
+later revs in 4.10.3.2 and 4.11.2.5.2. Notes to 4.9.1 seem to apply.
+
+Tested on ASM1142 and ASM3142 v1.1 xHCs which provide TRB pointers.
+Tested on AMD, Etron, Renesas v1.0 xHCs which provide TRB pointers.
+Tested on NEC v0.96 and VIA v1.0 xHCs which send a NULL pointer.
+
+Change inspired by a discussion about realtime USB audio.
+
+Link: https://lore.kernel.org/linux-usb/76e1a191-020d-4a76-97f6-237f9bd0ede0@gmx.net/T/
+Signed-off-by: Michal Pecio <michal.pecio@gmail.com>
+Signed-off-by: Mathias Nyman <mathias.nyman@linux.intel.com>
+Link: https://lore.kernel.org/r/20250306144954.3507700-7-mathias.nyman@linux.intel.com
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+[ Backport to the 6.1.y Rockchip vendor tree (6.1.191):
+  td->end_trb is td->last_trb. The skipping loop here is bounded by a
+  count of the queued TDs that is taken only when the skip flag is
+  already set on entry, so take it when this event sets the flag, and
+  let the loop go on for a Missed Service Error that carries a TRB
+  pointer. When the skipping empties the TD list, the 'no TDs queued?'
+  warning is not printed; upstream prints a debug line there. ]
+Assisted-by: LLM
+---
+ drivers/usb/host/xhci-ring.c | 23 changed lines
+
+diff --git a/drivers/usb/host/xhci-ring.c b/drivers/usb/host/xhci-ring.c
+--- a/drivers/usb/host/xhci-ring.c
++++ b/drivers/usb/host/xhci-ring.c
+@@ -2500,6 +2500,12 @@ static int process_isoc_td(struct xhci_h
+ 		if (ep_trb != td->last_trb)
+ 			td->error_mid_td = true;
+ 		break;
++	case COMP_MISSED_SERVICE_ERROR:
++		frame->status = -EXDEV;
++		sum_trbs_for_length = true;
++		if (ep_trb != td->last_trb)
++			td->error_mid_td = true;
++		break;
+ 	case COMP_INCOMPATIBLE_DEVICE_ERROR:
+ 	case COMP_STALL_ERROR:
+ 		frame->status = -EPROTO;
+@@ -2837,10 +2843,15 @@ static int handle_tx_event(struct xhci_h
+ 		 * Set skip flag of the ep_ring; Complete the missed tds as
+ 		 * short transfer when process the ep_ring next time.
+ 		 */
++		/* 6.1.y: the TDs were counted above only if the flag was already set */
++		if (!ep->skip) {
++			list_for_each(tmp, &ep_ring->td_list)
++				td_num++;
++		}
+ 		ep->skip = true;
+ 		xhci_dbg(xhci,
+-			 "Miss service interval error for slot %u ep %u, set skip flag\n",
+-			 slot_id, ep_index);
++			 "Miss service interval error for slot %u ep %u, set skip flag%s\n",
++			 slot_id, ep_index, ep_trb_dma ? ", skip now" : "");
+ 		break;
+ 	case COMP_NO_PING_RESPONSE_ERROR:
+ 		ep->skip = true;
+@@ -2897,8 +2908,8 @@ static int handle_tx_event(struct xhci_h
+ 			td_num--;
+ 	}
+ 
+-	/* Missed TDs will be skipped on the next event */
+-	if (trb_comp_code == COMP_MISSED_SERVICE_ERROR)
++	/* If the TRB pointer is NULL, missed TDs will be skipped on the next event */
++	if (trb_comp_code == COMP_MISSED_SERVICE_ERROR && !ep_trb_dma)
+ 		goto cleanup;
+ 
+ 	do {
+@@ -2917,6 +2928,7 @@ static int handle_tx_event(struct xhci_h
+ 			if (!(trb_comp_code == COMP_STOPPED ||
+ 			      trb_comp_code == COMP_STOPPED_LENGTH_INVALID ||
+ 			      ring_xrun_event ||
++			      handling_skipped_tds ||
+ 			      ep_ring->last_td_was_short)) {
+ 				xhci_warn(xhci, "WARN Event TRB for slot %d ep %d with no TDs queued?\n",
+ 						TRB_TO_SLOT_ID(le32_to_cpu(event->flags)),
+@@ -3051,8 +3063,9 @@ static int handle_tx_event(struct xhci_h
+ 		else
+ 			process_bulk_intr_td(xhci, ep, ep_ring, td, ep_trb, event);
+ cleanup:
++		/* a Missed Service Error with a TRB pointer skips right away */
+ 		handling_skipped_tds = ep->skip &&
+-			trb_comp_code != COMP_MISSED_SERVICE_ERROR &&
++			(trb_comp_code != COMP_MISSED_SERVICE_ERROR || ep_trb_dma) &&
+ 			trb_comp_code != COMP_NO_PING_RESPONSE_ERROR;
+ 
+ 		/*

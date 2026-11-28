@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Plaid Pi <286489597+defcom5-rockchip@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 02:30:00 +0000
+Subject: [PATCH] usb: xhci: count the freed TRBs of a TD given back after an error
+ mid TD
+
+When an isochronous TD that had an error mid TD is given back without
+its final completion event, the ring dequeue pointer is moved to the
+TD's last TRB and stepped once. inc_deq() counts that one TRB as free
+again, but the TRBs before it are never added back to num_trbs_free.
+finish_td() and skip_isoc_td() both add them.
+
+Every such TD therefore leaks num_trbs - 1 TRBs from the ring's free
+count. The ring still works, but room_on_ring() sees less room than
+there is and the ring is expanded earlier than needed.
+
+Add the TRBs back the way skip_isoc_td() does.
+
+6.1.y only: the code came with the stable backport of commit
+5372c65e1311 ("xhci: process isoc TD properly when there was a
+transaction error mid TD."), and num_trbs_free no longer exists
+upstream.
+
+Assisted-by: LLM
+---
+ drivers/usb/host/xhci-ring.c | 1 +
+
+diff --git a/drivers/usb/host/xhci-ring.c b/drivers/usb/host/xhci-ring.c
+--- a/drivers/usb/host/xhci-ring.c
++++ b/drivers/usb/host/xhci-ring.c
+@@ -2901,6 +2901,7 @@ static int handle_tx_event(struct xhci_h
+ 		xhci_dbg(xhci, "Missing TD completion event after mid TD error\n");
+ 		ep_ring->dequeue = td->last_trb;
+ 		ep_ring->deq_seg = td->last_trb_seg;
++		ep_ring->num_trbs_free += td->num_trbs - 1;
+ 		inc_deq(xhci, ep_ring);
+ 		xhci_td_cleanup(xhci, td, ep_ring, td->status);
+ 		/* it was counted above if the skip flag is set */
