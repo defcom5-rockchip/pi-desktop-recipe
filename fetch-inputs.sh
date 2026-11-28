@@ -21,7 +21,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 UP="$HERE/userpatches"
 SUMS="$UP/INPUTS.sha256"
-BASE="${INPUTS_URL:-https://github.com/defcom5-rockchip/pi-desktop-recipe/releases/download/inputs-6.5}"
+BASE="${INPUTS_URL:-https://github.com/defcom5-rockchip/pi-desktop-recipe/releases/download/inputs-7.0}"
 BASE="${BASE%/}"
 
 for t in curl sha256sum; do

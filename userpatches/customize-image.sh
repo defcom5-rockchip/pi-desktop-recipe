@@ -1,11 +1,11 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 defcom5-rockchip (Pi-Desktop). See LICENSE in the recipe repository.
-# Plaid Pi 6.5 layer — runs as root inside the arm64 rootfs chroot at the end of Armbian's customize step.
+# Plaid Pi 7.0 layer — runs as root inside the arm64 rootfs chroot at the end of Armbian's customize step.
 # Args: RELEASE LINUXFAMILY BOARD BUILD_DESKTOP. Overlay (userpatches/overlay) is bind-mounted read-only at /tmp/overlay.
 RELEASE=$1; LINUXFAMILY=$2; BOARD=$3; BUILD_DESKTOP=$4
 OV=/tmp/overlay/pidesktop
-PDV="${PIDESKTOP_VERSION:-$(cat /etc/pi-desktop-release 2>/dev/null)}"; PDV="${PDV:-6.5}"   # set by the config hook pre_customize_image__pidesktop_version
+PDV="${PIDESKTOP_VERSION:-$(cat /etc/pi-desktop-release 2>/dev/null)}"; PDV="${PDV:-7.0}"   # set by the config hook pre_customize_image__pidesktop_version
 # The product name the image shows: "Plaid Pi" and, for the Orange Pi 5 Plus edition, "Plaid Pi Plus" (6.5). /etc/pi-desktop-name
 # carries it for the os-release keeper, which re-applies the name after every package run.
 PDNAME="Plaid Pi"; [[ ${BOARD:-} == orangepi5-plus ]] && PDNAME="Plaid Pi Plus"

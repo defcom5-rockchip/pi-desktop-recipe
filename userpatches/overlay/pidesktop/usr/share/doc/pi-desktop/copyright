@@ -20,7 +20,7 @@ Comment:
     terminal logo, the pi-desktop logo, the installer icons and the Cinemosk icon): CC BY-SA 4.0.
   * Kernel: Armbian's linux-rockchip branch rk-6.1-rkr7.2 at commit 44bbd021d7808cab93d1f2d64c1f092038257576,
     merged with upstream stable Linux 6.1.191, with the Plaid Pi patches (GPL-2.0). Complete source:
-    https://github.com/defcom5-rockchip/linux-rockchip tag pi-desktop-6.5, and the patches in the recipe
+    https://github.com/defcom5-rockchip/linux-rockchip tag pi-desktop-7.0, and the patches in the recipe
     repository (userpatches/kernel/).
   * Boot loader: Armbian's build of radxa/u-boot branch next-dev-v2024.10 commit 39cd993e5d6296635438e84f4576b3a9bf76f86e,
     unmodified (GPL-2.0+), with Rockchip's binary boot blobs (rkbin, Rockchip's licence).
