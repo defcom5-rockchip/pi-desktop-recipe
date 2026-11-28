@@ -104,9 +104,10 @@ encrypted, and the library that reads them cannot be included in Plaid Pi: the
 first time, you are offered to have it built on this computer (Ubuntu's
 libdvd-pkg downloads the source and compiles it; you are asked for your
 password). "Disc support" at the bottom of Cinemosk shows what is installed,
-and adds Java for Blu-ray menus that are written in Java (Blu-ray discs have
-not been tested yet). Bought Blu-rays are encrypted in a way Plaid Pi cannot
-open. An audio CD or a blank disc is not played this way;
+and adds Java for Blu-ray menus that are written in Java. Blu-ray discs play
+with their menus; the region is set from your time zone. Bought Blu-rays are
+encrypted, and Plaid Pi includes nothing to decrypt them. An audio CD or a
+blank disc is not played this way;
 a data disc with copied films on it opens like any folder (below).
 
 A DVD or Blu-ray copied to a folder (VIDEO_TS or BDMV inside) plays from the
