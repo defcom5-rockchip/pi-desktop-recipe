@@ -115,4 +115,16 @@ VIDEO_TS.IFO, or use "Play a DVD or Blu-ray folder" in Cinemosk. mpv starts
 the longest title (Ctrl+M shows a DVD's menu) and switches its deinterlacer on
 for discs opened this way. DVD-Audio support is built into this mpv (dvda://).
 
+7. Pure Audio: music to your amplifier, bit-perfect
+---------------------------------------------------
+Pure Audio closes the desktop and plays your music to a USB DAC (an
+amplifier's USB input, or a USB-to-optical adapter) exactly as it is in the
+file: no resampling and no volume change, from a copy in memory. You choose
+and control the music from your phone. First add your NAS music folder
+(NFS), in a terminal:  pure-audio share NAS:/volume1/Music
+Then open Pure Audio in the Application Launcher: it shows the address to
+open on your phone (http://<this computer>:8930/). The phone page has
+Desktop (back to the desktop), Restart and Shut down. "Pure Audio Guide.pdf"
+in your Documents folder has every step, with pictures.
+
 More help: https://github.com/defcom5-rockchip/pi-desktop

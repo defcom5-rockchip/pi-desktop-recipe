@@ -1,0 +1,14 @@
+[Unit]
+Description=Pure Audio: fan off while listening (back on at a safe temperature)
+PartOf=pure-audio.target
+After=pure-audio-tune.service
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/default/pure-audio
+ExecStart=/usr/local/lib/pure-audio/tune fan
+# safety net: if the loop died, the fan still goes back to the driver
+ExecStopPost=/usr/local/lib/pure-audio/tune fan-auto
+# keep it off the player's core: little cores, lowest priority
+CPUAffinity=0-3
+Nice=19

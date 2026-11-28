@@ -1,0 +1,2621 @@
+#!/usr/bin/env python3
+"""wiim-hires — bit-perfect local/SMB hi-res audio to a WiiM over Ethernet.
+
+The WiiM pulls raw files over HTTP and decodes on its own DAC (up to 24/192)
+— the lossless path Bluetooth can't do. No media server, no transcoding.
+
+Pure Audio: the web app can also play to a local USB DAC (an amplifier's USB
+input or a USB-to-S/PDIF cable) through mpv straight to the ALSA hw device -
+no PipeWire, no resampling, no software volume - from tracks staged in RAM.
+
+Usage:
+  wiim-hires --web            start the web app (browse -> queue -> play)
+  wiim-hires <audio file>     one-shot: serve the file, tell the WiiM to play it
+  wiim-hires --status         show WiiM playback position + stream quality
+  wiim-hires --stop           stop playback and kill the one-shot server
+
+Options:
+  --wiim IP       WiiM address        (default: $WIIM_IP, else found on the LAN)
+  --port N        HTTP port           (default: $WIIM_HIRES_PORT or 8930)
+  --root DIR      web app music root  (default: $WIIM_HIRES_ROOT, else the
+                  first mounted gvfs SMB share, else ~/Music)
+  --output O      wiim | local        (default: $PA_OUTPUT or wiim)
+  --dac DEV       local DAC: auto = first USB audio card, or an ALSA device
+                  such as hw:CARD=XMC1,DEV=0   (default: $PA_DAC or auto)
+  --stage DIR     RAM staging directory (default: $PA_STAGE or
+                  /dev/shm/pure-audio-stage); --stage none = play from source
+  --stage-mb N    RAM staging budget in MiB (default: $PA_STAGE_MB, else 40 %
+                  of RAM, at most 8192)
+
+SMB libraries work via the gvfs FUSE path (mount the share in Files first)
+or any mounted directory (the image's Network Drive mounts under /mnt).
+"""
+import argparse, glob, hashlib, html, ipaddress, json, os, re, shutil, signal, socket, ssl
+import subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
+
+def clean_setting(v):
+    """/etc/default/pure-audio is a systemd EnvironmentFile, and systemd keeps an inline
+    "# comment" as part of the value: drop it, and the blanks around it."""
+    return re.split(r"\s+#", v, maxsplit=1)[0].strip() if isinstance(v, str) else v
+
+def int_setting(name, default):
+    raw = os.environ.get(name, "")
+    v = clean_setting(raw)
+    if not v:
+        return default
+    try:
+        return int(v)
+    except ValueError:
+        sys.stderr.write(f"setting {name}={raw!r} is not a number: using {default}\n")
+        return default
+
+WIIM = clean_setting(os.environ.get("WIIM_IP", ""))
+PORT = int_setting("WIIM_HIRES_PORT", 8930)
+OUTPUT = clean_setting(os.environ.get("PA_OUTPUT", "wiim")) or "wiim"
+if OUTPUT not in ("wiim", "local"):
+    sys.stderr.write(f"setting PA_OUTPUT={OUTPUT!r} is not wiim or local: using wiim\n")
+    OUTPUT = "wiim"
+DAC = clean_setting(os.environ.get("PA_DAC", "auto")) or "auto"
+STAGE = clean_setting(os.environ.get("PA_STAGE", "/dev/shm/pure-audio-stage"))
+STAGE_MB = int_setting("PA_STAGE_MB", 0)
+PA_MODE = os.environ.get("PA_MODE") == "1"     # set by the Pure Audio system service
+PIDFILE = os.path.expanduser("~/.cache/wiim-hires.pid")
+CTX = ssl._create_unverified_context()
+AUDIO_EXTS = {".flac", ".aif", ".aiff", ".wav", ".alac", ".m4a", ".dsf", ".dff",
+              ".ape", ".wv", ".mp3", ".ogg", ".opus"}
+MIME = {".flac": "audio/flac", ".aif": "audio/aiff", ".aiff": "audio/aiff",
+        ".wav": "audio/x-wav", ".alac": "audio/mp4", ".m4a": "audio/mp4",
+        ".dsf": "audio/x-dsf", ".dff": "audio/x-dff", ".ape": "audio/x-ape",
+        ".wv": "audio/x-wavpack", ".mp3": "audio/mpeg", ".ogg": "audio/ogg",
+        ".opus": "audio/ogg"}
+
+def api(cmd):
+    with urllib.request.urlopen(f"https://{WIIM}/httpapi.asp?command={cmd}",
+                                context=CTX, timeout=5) as r:
+        return r.read().decode()
+
+def local_ip():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.connect((WIIM or "192.0.2.1", 80))        # no packet is sent; picks the interface of the default route
+                                                # (192.0.2.1: RFC 5737 documentation address, never on any LAN)
+    ip = s.getsockname()[0]; s.close(); return ip
+
+def find_wiim(timeout=2.0):
+    """SSDP: the first MediaRenderer on the LAN whose description names WiiM or LinkPlay."""
+    msg = ("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\n"
+           "MX: 1\r\nST: urn:schemas-upnp-org:device:MediaRenderer:1\r\n\r\n").encode()
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+    s.settimeout(0.4)
+    seen, end = set(), time.monotonic() + timeout
+    try:
+        s.sendto(msg, ("239.255.255.250", 1900))
+        while time.monotonic() < end:
+            try:
+                data, (host, _) = s.recvfrom(4096)
+            except socket.timeout:
+                continue
+            m = re.search(rb"(?im)^location:\s*(\S+)", data)
+            if not m or host in seen:
+                continue
+            seen.add(host)
+            try:
+                with urllib.request.urlopen(m.group(1).decode(), timeout=2) as r:
+                    desc = r.read(65536).decode("utf-8", "replace")
+            except (OSError, ValueError):
+                continue
+            if re.search(r"wiim|linkplay", desc, re.I):
+                return host
+    except OSError:
+        pass
+    finally:
+        s.close()
+    return ""
+
+def hexdec(s):
+    # getPlayerStatus returns Title/Artist/Album hex-encoded; metaInfo doesn't
+    try:
+        return bytes.fromhex(s).decode("utf-8", "replace") if s else s
+    except ValueError:
+        return s
+
+def kill_server():
+    try:
+        os.kill(int(open(PIDFILE).read()), signal.SIGTERM)
+        os.unlink(PIDFILE)
+        return True
+    except (FileNotFoundError, ValueError, ProcessLookupError):
+        return False
+
+def status():
+    st = json.loads(api("getPlayerStatus"))
+    print(f"status: {st['status']}  {int(st['curpos'])//1000}s / {int(st['totlen'])//1000}s")
+    try:
+        meta = json.loads(api("getMetaInfo")).get("metaData", {})
+    except (ValueError, OSError):
+        meta = {}
+    if meta.get("sampleRate"):
+        print(f"stream: {meta['sampleRate']} Hz, {meta.get('bitDepth','?')}-bit container, "
+              f"{meta.get('bitRate','?')} kbps")
+
+def default_root():
+    if os.environ.get("WIIM_HIRES_ROOT"):
+        return os.environ["WIIM_HIRES_ROOT"]
+    run = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    gvfs = os.path.join(run, "gvfs")
+    shares = sorted(glob.glob(os.path.join(gvfs, "smb-share:*")))
+    if len(shares) > 1:
+        return gvfs                 # browse all mounted shares
+    return shares[0] if shares else os.path.expanduser("~/Music")
+
+CACHE_DIR = os.path.expanduser("~/.cache/wiim-hires")
+
+def jload(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+def jsave(path, obj):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(obj, f)
+    os.replace(tmp, path)
+
+def pretty_name(name):
+    # gvfs mount dirs are ugly: "smb-share:server=x,share=hi%20rez" -> "hi rez (x)"
+    m = re.match(r"smb-share:server=([^,]+),share=(.+)", name)
+    if m:
+        return f"{urllib.parse.unquote(m.group(2))} ({m.group(1)})"
+    return name
+
+# ---------------------------------------------------------------- UPnP control point
+def hms_to_s(t):
+    m = re.match(r"(\d+):(\d+):(\d+)", t or "")
+    return int(m[1]) * 3600 + int(m[2]) * 60 + int(m[3]) if m else 0
+
+def s_to_hms(s):
+    s = int(s)
+    return f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}"
+
+class Upnp:
+    """Minimal UPnP AVTransport control point — SOAP over stdlib urllib."""
+    def __init__(self, host, port=49152):
+        self.host, self.port = host, port
+        self.ctl = "/upnp/control/rendertransport1"     # LinkPlay default
+        try:
+            with urllib.request.urlopen(f"http://{host}:{port}/description.xml", timeout=5) as r:
+                x = r.read().decode()
+            m = re.search(r"<serviceType>urn:schemas-upnp-org:service:AVTransport:1"
+                          r"</serviceType>.*?<controlURL>(.*?)</controlURL>", x, re.S)
+            if m:
+                self.ctl = m.group(1)
+        except OSError:
+            pass
+
+    def av(self, action, args=""):
+        st = "urn:schemas-upnp-org:service:AVTransport:1"
+        body = ('<?xml version="1.0"?>'
+                '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
+                's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body>'
+                f'<u:{action} xmlns:u="{st}"><InstanceID>0</InstanceID>{args}</u:{action}>'
+                "</s:Body></s:Envelope>")
+        req = urllib.request.Request(f"http://{self.host}:{self.port}{self.ctl}",
+                                     body.encode(), {"Content-Type": 'text/xml; charset="utf-8"',
+                                                     "SOAPAction": f'"{st}#{action}"'})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return r.read().decode()
+
+    @staticmethod
+    def _tag(x, tag):
+        m = re.search(f"<{tag}>(.*?)</{tag}>", x, re.S)
+        return html.unescape(m.group(1)) if m else ""
+
+    def set_uri(self, uri, meta, nxt=False):
+        p = "Next" if nxt else "Current"
+        act = "SetNextAVTransportURI" if nxt else "SetAVTransportURI"
+        self.av(act, f"<{p}URI>{html.escape(uri)}</{p}URI>"
+                     f"<{p}URIMetaData>{html.escape(meta)}</{p}URIMetaData>")
+
+    def play(self):  return self.av("Play", "<Speed>1</Speed>") and "OK"
+    def pause(self): return self.av("Pause") and "OK"
+    def stop(self):  return self.av("Stop") and "OK"
+    def seek(self, sec):
+        return self.av("Seek", f"<Unit>REL_TIME</Unit><Target>{s_to_hms(sec)}</Target>") and "OK"
+
+    def position(self):
+        x = self.av("GetPositionInfo")
+        return {"uri": self._tag(x, "TrackURI"), "rel": hms_to_s(self._tag(x, "RelTime")),
+                "dur": hms_to_s(self._tag(x, "TrackDuration"))}
+
+    def state(self):
+        return self._tag(self.av("GetTransportInfo"), "CurrentTransportState")
+
+def didl(t, url, art_url, mime):
+    # DIDL-Lite metadata: the WiiM (and its app) show title/artist/album/art from this.
+    # quote=False: the device stores escaped text verbatim, so &#x27; would show onscreen
+    e = lambda s: html.escape(str(s), quote=False)
+    return ('<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" '
+            'xmlns:dc="http://purl.org/dc/elements/1.1/" '
+            'xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/">'
+            '<item id="wh" parentID="wh0" restricted="1">'
+            f'<dc:title>{e(t["title"])}</dc:title>'
+            f'<upnp:artist>{e(t.get("artist") or "")}</upnp:artist>'
+            f'<dc:creator>{e(t.get("artist") or "")}</dc:creator>'
+            f'<upnp:album>{e(t.get("album") or "")}</upnp:album>'
+            f'<upnp:albumArtURI>{e(art_url)}</upnp:albumArtURI>'
+            '<upnp:class>object.item.audioItem.musicTrack</upnp:class>'
+            f'<res duration="{s_to_hms(t.get("duration") or 0)}" '
+            f'protocolInfo="http-get:*:{mime}:*">{e(url)}</res>'
+            "</item></DIDL-Lite>")
+
+# ---------------------------------------------------------------- tag reading
+_tag_cache = {}
+
+def read_tags(path):
+    try:
+        st = os.stat(path)
+        key = (path, st.st_mtime, st.st_size)
+    except OSError:
+        return {}
+    if key in _tag_cache:
+        return _tag_cache[key]
+    tags = {"size": st.st_size}
+    try:
+        import mutagen
+        f = mutagen.File(path, easy=True)
+        if f is not None:
+            for k in ("title", "artist", "album", "albumartist", "tracknumber"):
+                v = f.get(k)
+                if v:
+                    tags[k] = str(v[0])
+            info = f.info
+            tags["duration"] = round(getattr(info, "length", 0) or 0)
+            tags["rate"] = getattr(info, "sample_rate", None)
+            tags["bits"] = getattr(info, "bits_per_sample", None)
+    except ImportError:
+        tags.update(probe_tags(path))       # no python3-mutagen: ask ffprobe
+    except Exception:
+        pass
+    if len(_tag_cache) > 4096:
+        _tag_cache.clear()
+    _tag_cache[key] = tags
+    return tags
+
+def probe_tags(path):
+    """Tags + stream facts from ffprobe, for images without python3-mutagen."""
+    try:
+        r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0",
+                            "-show_entries", "stream=sample_rate,sample_fmt,bits_per_raw_sample,"
+                            "bits_per_sample,channels:format=duration:format_tags:stream_tags",
+                            "-of", "json", path], capture_output=True, timeout=15)
+        d = json.loads(r.stdout or b"{}")
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return {}
+    s = (d.get("streams") or [{}])[0]
+    fmt = d.get("format") or {}
+    tg = {k.lower(): v for k, v in {**(s.get("tags") or {}), **(fmt.get("tags") or {})}.items()}
+    out = {}
+    for k, src in (("title", "title"), ("artist", "artist"), ("album", "album"),
+                   ("albumartist", "album_artist"), ("tracknumber", "track")):
+        if tg.get(src):
+            out[k] = str(tg[src])
+    try:
+        out["duration"] = round(float(fmt.get("duration") or 0))
+    except ValueError:
+        pass
+    if s.get("sample_rate"):
+        out["rate"] = int(s["sample_rate"])
+    bits = int(s.get("bits_per_raw_sample") or 0) or int(s.get("bits_per_sample") or 0)
+    if not bits:
+        bits = {"s16": 16, "s16p": 16, "s32": 32, "s32p": 32, "flt": 32, "fltp": 32,
+                "dbl": 64, "dblp": 64}.get(s.get("sample_fmt", ""), 0)
+    if bits:
+        out["bits"] = bits
+    if s.get("sample_fmt", "").startswith(("flt", "dbl")):
+        out["float"] = True
+    return out
+
+def probe_art(path):
+    """Embedded cover via ffmpeg (attached picture stream), for images without mutagen."""
+    try:
+        r = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", path, "-an", "-map", "0:v:0",
+                            "-c", "copy", "-frames:v", "1", "-f", "image2pipe", "-"],
+                           capture_output=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    data = r.stdout
+    if data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg", data
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png", data
+    return None
+
+def read_art(path):
+    try:
+        import mutagen
+    except ImportError:
+        return probe_art(path) or folder_art(os.path.dirname(path))
+    try:
+        from mutagen.flac import FLAC
+        from mutagen.mp4 import MP4
+        f = mutagen.File(path)
+        if f is None:
+            return None
+        if isinstance(f, FLAC) and f.pictures:
+            p = f.pictures[0]
+            return p.mime or "image/jpeg", p.data
+        if isinstance(f, MP4):
+            covr = f.tags.get("covr") if f.tags else None
+            if covr:
+                mime = "image/png" if covr[0].imageformat == 14 else "image/jpeg"
+                return mime, bytes(covr[0])
+        if getattr(f, "tags", None):
+            apics = f.tags.getall("APIC") if hasattr(f.tags, "getall") else []
+            if apics:
+                return apics[0].mime or "image/jpeg", apics[0].data
+    except Exception:
+        pass
+    return folder_art(os.path.dirname(path))
+
+def folder_art(d):
+    # vinyl rips often ship art as files (cover.jpg / an Artwork subdir)
+    imgs = {}
+    try:
+        for e in os.scandir(d):
+            ext = os.path.splitext(e.name)[1].lower()
+            if e.is_file() and ext in (".jpg", ".jpeg", ".png"):
+                imgs[e.name.lower()] = e.path
+            elif e.is_dir() and e.name.lower() in ("artwork", "art", "covers", "scans"):
+                for s in os.scandir(e.path):
+                    if os.path.splitext(s.name)[1].lower() in (".jpg", ".jpeg", ".png"):
+                        imgs.setdefault("zz-sub-" + s.name.lower(), s.path)
+    except OSError:
+        return None
+    for name in ("cover", "folder", "front", "album"):
+        for k, v in imgs.items():
+            if k.startswith(name):
+                return pic_bytes(v)
+    return pic_bytes(sorted(imgs.items())[0][1]) if imgs else None
+
+def pic_bytes(p):
+    try:
+        with open(p, "rb") as f:
+            data = f.read(16 << 20)
+        return ("image/png" if p.lower().endswith(".png") else "image/jpeg"), data
+    except OSError:
+        return None
+
+# ---------------------------------------------------------------- Pure Audio: local DAC output
+def asound_cards():
+    """{card id: (index, short name, is_usb)} from /proc/asound."""
+    cards = {}
+    try:
+        lines = open("/proc/asound/cards").read().splitlines()
+    except OSError:
+        return cards
+    for line in lines:
+        m = re.match(r"\s*(\d+) \[(\S+)\s*\]: \S+ - (.*)", line)
+        if m:
+            i = int(m.group(1))
+            cards[m.group(2)] = (i, m.group(3).strip(),
+                                 os.path.exists(f"/proc/asound/card{i}/usbid"))
+    return cards
+
+def playback_devs(index):
+    """PCM device numbers of a card that can play (capture-only devices excluded)."""
+    return sorted(int(m.group(1)) for p in glob.glob(f"/proc/asound/card{index}/pcm*p")
+                  if (m := re.search(r"pcm(\d+)p$", p)))
+
+DAC_SPEC_RE = re.compile(r"(?:hw|plughw):(?:CARD=)?([^,\s]+)(?:,(?:DEV=)?(\d+))?")
+
+def dac_device(spec, sticky=None):
+    """The local output as a canonical "hw:CARD=<id>,DEV=<n>", or None when that DAC is
+    not present (so callers wait for it instead of playing into nothing).
+    spec: "auto" (the first USB card that can play), or hw:CARD=ID,DEV=N / hw:ID[,N] /
+    hw:N[,M]. sticky: a canonical device chosen earlier; when given, only that device
+    counts (a dropout resumes on the same DAC, not on whatever other USB card exists)."""
+    cards = asound_cards()
+    if sticky:
+        m = DAC_SPEC_RE.fullmatch(sticky)
+        c = cards.get(m.group(1)) if m else None
+        return sticky if c and int(m.group(2) or 0) in playback_devs(c[0]) else None
+    if not spec or spec == "auto":
+        for cid, (idx, _name, usb) in sorted(cards.items(), key=lambda kv: kv[1][0]):
+            devs = playback_devs(idx)
+            if usb and devs:
+                return f"hw:CARD={cid},DEV={devs[0]}"
+        return None
+    m = DAC_SPEC_RE.fullmatch(spec.strip())
+    if not m:
+        return None
+    c, dev = m.group(1), int(m.group(2) or 0)
+    if c.isdigit():
+        hit = next((cid for cid, v in cards.items() if v[0] == int(c)), None)
+    else:
+        hit = c if c in cards else None
+    if not hit or dev not in playback_devs(cards[hit][0]):
+        return None
+    return f"hw:CARD={hit},DEV={dev}"
+
+def dac_name(dev):
+    m = re.search(r"CARD=([^,]+)", dev or "")
+    c = asound_cards().get(m.group(1)) if m else None
+    return c[1] if c else (m.group(1) if m else "")
+
+def hw_params(dev):
+    """What the DAC is really running at: the kernel's view of the open PCM.
+    None = device unknown or absent; {} = present but closed; else format/rate/channels."""
+    m = DAC_SPEC_RE.fullmatch(dev or "")
+    c = asound_cards().get(m.group(1)) if m else None
+    if not c:
+        return None
+    try:
+        txt = open(f"/proc/asound/card{c[0]}/pcm{m.group(2) or 0}p/sub0/hw_params").read()
+    except OSError:
+        return None
+    if "closed" in txt:
+        return {}
+    kv = dict(re.findall(r"^(\w+): (\S+)", txt, re.M))
+    return {"format": kv.get("format", ""), "rate": int(kv.get("rate", "0").split()[0] or 0),
+            "channels": int(kv.get("channels", 0) or 0)}
+
+HW_BITS = {"S16_LE": 16, "S24_3LE": 24, "S24_LE": 24, "S32_LE": 32, "S16_BE": 16,
+           "S24_3BE": 24, "S32_BE": 32}
+
+LOSSY_CODECS = {"aac", "aac_latm", "mp3", "mp3float", "mp2", "mp2float", "opus", "libopus",
+                "vorbis", "libvorbis", "ac3", "eac3", "dts", "wmav1", "wmav2", "wmapro", "amrnb",
+                "amrwb", "speex", "gsm", "adpcm_ima_wav", "cook", "atrac3", "nellymoser"}
+
+def bp_verdict(track, ip, hw, ms=None):
+    """(True, note) bit-perfect / (False, reason) / (None, reason-or-"") unknown.
+    track: the queue entry (file rate/bits/float, re-read at play time); ip: mpv's
+    audio-params (decoder output); hw: the DAC's hw_params; ms: mpv's own state
+    (codec, volume, mute, speed, af, audio-out-params). Only a verdict we can back
+    with all of it says BIT-PERFECT."""
+    if not hw or not ip:
+        return None, ""
+    ms = ms or {}
+    codec = (ms.get("codec") or "").lower()
+    if codec.startswith("dsd") or codec == "dst":
+        return False, "DSD file converted to PCM for the DAC"
+    if codec in LOSSY_CODECS:
+        return False, f"lossy file ({codec}): decoded, there is no bit-perfect source"
+    if ms.get("volume") is not None and abs(float(ms["volume"]) - 100) > 1e-9:
+        return False, f"player volume at {ms['volume']:g} %"
+    if ms.get("mute"):
+        return False, "player muted"
+    if ms.get("speed") is not None and abs(float(ms["speed"]) - 1) > 1e-9:
+        return False, f"playing at {ms['speed']:g}x speed"
+    if ms.get("af"):
+        return False, "an audio filter is active in the player"
+    rin, rhw = int(ip.get("samplerate") or 0), hw.get("rate") or 0
+    rout = int((ms.get("out") or {}).get("samplerate") or 0)
+    fin = ip.get("format", "")
+    # A resample can come with a bit-depth cut (a full-speed USB DAC: S16 at 44.1/48 only):
+    # name both, not just the first.
+    hb0 = HW_BITS.get(hw.get("format", ""))
+    bits0 = track.get("bits") or {"s16": 16, "s32": 32, "u8": 8}.get(fin.rstrip("p"), 0)
+    isfloat = fin.startswith(("float", "double")) or track.get("float")
+    cut = f" and {bits0}-bit sent as {hb0}-bit" if bits0 and hb0 and hb0 < bits0 and not isfloat else ""
+    if rin and rhw and rin != rhw:
+        return False, f"resampled {rin / 1000:g} → {rhw / 1000:g} kHz{cut} (the DAC doesn't take {rin / 1000:g} kHz)"
+    if rin and rout and rin != rout:
+        return False, f"the player resamples {rin / 1000:g} → {rout / 1000:g} kHz{cut}"
+    if fin.startswith(("float", "double")) or track.get("float"):
+        if hw.get("format", "").startswith("FLOAT") and not fin.startswith("double"):
+            return True, "bit-perfect (32-bit float)"
+        return False, "32-bit float file → integer for the DAC"
+    hb = HW_BITS.get(hw.get("format", ""))
+    if hb is None:
+        return None, f"DAC format {hw.get('format', '?')}: cannot judge"
+    bits = track.get("bits") or {"s16": 16, "s32": 32, "u8": 8}.get(fin.rstrip("p"), 0)
+    if bits and hb < bits:
+        return False, f"{bits}-bit file sent as {hb}-bit"
+    if ip.get("channel-count") and hw.get("channels") and ip["channel-count"] != hw["channels"]:
+        return False, f"{ip['channel-count']} channels sent as {hw['channels']}"
+    return True, "bit-perfect"
+
+class MpvError(OSError):
+    pass
+
+class MpvOut:
+    """Local DAC renderer: one persistent mpv driven over its JSON IPC socket, with the
+    flags proven bit-perfect through snd-aloop (2026-11-20): raw ALSA hw device, volume
+    pinned at 100, no replaygain, no pitch correction.
+    Output width is fixed at 32-bit integer (--audio-format=s32; mpv takes S24_3LE if the
+    DAC has no S32): 16- and 24-bit samples arrive with their values unchanged, padded
+    with zeros, and a bit-depth change between tracks never reopens the DAC. Measured:
+    gapless-audio=weak alone kept S16 for a 24-bit track after a 16-bit one (bottom 8 bits
+    lost), and a per-file audio-format reopened the DAC on every track and cut ~0.6 s off
+    the end of the previous one. A sample-rate change reopens the DAC at the new rate and
+    mpv plays the old track out to its last sample first (measured, T3)."""
+    def __init__(self, spec):
+        self.spec = spec
+        # PA_RUNDIR: the service's RuntimeDirectory (/run/pure-audio). Not /dev/shm: logind
+        # (RemoveIPC=yes) deletes a user's /dev/shm files when their last session ends,
+        # which is exactly when Pure Audio has closed the desktop.
+        rundir = os.environ.get("PA_RUNDIR", "")
+        if rundir and os.path.isdir(rundir) and os.access(rundir, os.W_OK):
+            self.dir = tempfile.mkdtemp(prefix="mpv-", dir=rundir)
+        else:
+            self.dir = tempfile.mkdtemp(prefix="pure-audio-", dir="/dev/shm")
+        self.sock = os.path.join(self.dir, "mpv.sock")
+        self.log = os.path.join(self.dir, "mpv.log")
+        self.proc, self.lock, self.rid = None, threading.Lock(), 0
+        self.txn = threading.RLock()                # multi-command sequences (arm next, replace, stop)
+        self.dev = None
+        self.ev_lock, self.last_end = threading.Lock(), None
+        threading.Thread(target=self._events, daemon=True).start()
+
+    def device(self, sticky=False):
+        # sticky: after a dropout, only the DAC we were playing on counts
+        return dac_device(self.spec, sticky=self.dev if sticky else None)
+
+    def _ensure(self):
+        if self.proc and self.proc.poll() is None:
+            if os.path.exists(self.sock):
+                return
+            self.proc.kill()                        # alive but its socket is gone: respawn
+            self.proc.wait(5)
+        os.makedirs(self.dir, mode=0o700, exist_ok=True)
+        try:
+            os.unlink(self.sock)
+        except FileNotFoundError:
+            pass
+        self.proc = subprocess.Popen(
+            self._prefix() + ["mpv", "--idle=yes", "--no-config", "--no-video", "--no-terminal",
+             # a respawn comes back on the DAC we were using, or on ALSA's "null" device:
+             # never on the board's default output at volume 100
+             f"--input-ipc-server={self.sock}", "--ao=alsa", "--audio-device=alsa/" + (self.dev or "null"),
+             "--audio-format=s32", "--audio-exclusive=yes", "--volume=100", "--volume-max=100",
+             "--replaygain=no",
+             "--gapless-audio=weak", "--audio-pitch-correction=no", "--prefetch-playlist=yes",
+             "--audio-buffer=0.5", "--msg-level=all=warn",
+             # no built-in Lua scripts: they would run as extra real-time threads
+             "--osc=no", "--ytdl=no", "--load-scripts=no", "--load-stats-overlay=no",
+             "--load-console=no", "--load-osd-console=no", "--load-select=no",
+             "--load-positioning=no", "--load-commands=no", "--load-context-menu=no",
+             "--load-auto-profiles=no", "--input-default-bindings=no"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=open(self.log, "ab"), start_new_session=True)
+        for _ in range(100):
+            if os.path.exists(self.sock):
+                return
+            time.sleep(0.05)
+        raise MpvError("mpv did not start (see " + self.log + ")")
+
+    @staticmethod
+    def _prefix():
+        """Pin mpv to PA_CPU and run it SCHED_FIFO at PA_RTPRIO, when allowed (the Pure
+        Audio service grants LimitRTPRIO; a desktop session usually doesn't)."""
+        import resource
+        pre = []
+        cpu = clean_setting(os.environ.get("PA_CPU", ""))
+        if cpu and cpu != "0":
+            if cpu.isdigit() and os.path.isdir(f"/sys/devices/system/cpu/cpu{cpu}") \
+                    and shutil.which("taskset"):
+                pre += ["taskset", "-c", cpu]
+            else:
+                sys.stderr.write(f"setting PA_CPU={cpu!r} is not a CPU number here: not pinning\n")
+        rt = clean_setting(os.environ.get("PA_RTPRIO", ""))
+        if rt and not (rt.isdigit() and 0 <= int(rt) <= 99):
+            sys.stderr.write(f"setting PA_RTPRIO={rt!r} is not 0-99: no real-time priority\n")
+            rt = ""
+        if rt.isdigit() and int(rt) > 0 and shutil.which("chrt"):
+            soft = resource.getrlimit(resource.RLIMIT_RTPRIO)[0]
+            if os.geteuid() == 0 or soft == resource.RLIM_INFINITY or soft >= int(rt):
+                pre += ["chrt", "-f", rt]
+        return pre
+
+    def cmd(self, *args):
+        with self.lock:
+            self._ensure()
+            self.rid += 1
+            rid = self.rid
+            s = socket.socket(socket.AF_UNIX)
+            s.settimeout(3)
+            try:
+                s.connect(self.sock)
+                s.sendall(json.dumps({"command": list(args), "request_id": rid}).encode() + b"\n")
+                buf = b""
+                while True:
+                    chunk = s.recv(65536)
+                    if not chunk:
+                        raise MpvError("mpv closed the IPC socket")
+                    buf += chunk
+                    while b"\n" in buf:
+                        line, buf = buf.split(b"\n", 1)
+                        try:
+                            msg = json.loads(line)
+                        except ValueError:
+                            continue
+                        if msg.get("request_id") == rid:
+                            if msg.get("error") not in ("success", None):
+                                raise MpvError(f"mpv {args[0]}: {msg['error']}")
+                            return msg.get("data")
+            finally:
+                s.close()
+
+    def get(self, prop):
+        try:
+            return self.cmd("get_property", prop)
+        except MpvError:
+            return None
+
+    def _events(self):
+        """Listen for mpv's end-file events on a connection of our own: the reason
+        (eof / error / stop) and file_error ("audio output initialization failed" = the DAC
+        is held by another program, "loading failed" = the file is gone) say what happened,
+        instead of guessing from positions."""
+        while True:
+            try:
+                if not (self.proc and self.proc.poll() is None and os.path.exists(self.sock)):
+                    time.sleep(0.5)
+                    continue
+                s = socket.socket(socket.AF_UNIX)
+                s.connect(self.sock)
+                # follow which file mpv is on, so each end-file is tied to its own track
+                # (the armed next track can fail right after the current one ended)
+                s.sendall(b'{"command":["observe_property",1,"path"]}\n')
+                cur = None
+                buf = b""
+                while True:
+                    chunk = s.recv(65536)
+                    if not chunk:
+                        break
+                    buf += chunk
+                    while b"\n" in buf:
+                        line, buf = buf.split(b"\n", 1)
+                        try:
+                            m = json.loads(line)
+                        except ValueError:
+                            continue
+                        if m.get("event") == "property-change" and m.get("name") == "path":
+                            if m.get("data"):
+                                cur = m["data"]
+                        elif m.get("event") == "end-file":
+                            with self.ev_lock:
+                                self.last_end = {"reason": m.get("reason"),
+                                                 "error": m.get("file_error", ""),
+                                                 "path": cur, "t": time.monotonic()}
+                s.close()
+            except OSError:
+                time.sleep(0.5)
+
+    def take_end(self):
+        """The latest end-file event not yet handled (and forget it)."""
+        with self.ev_lock:
+            e, self.last_end = self.last_end, None
+        return e
+
+    def arm_next(self, uri):
+        """Make the playlist [current, uri] in one step: drop everything after the current
+        entry, then append. Two racing callers can no longer leave [current, next, next]."""
+        with self.txn:
+            pos = self.get("playlist-pos")
+            cnt = self.get("playlist-count") or 0
+            pos = pos if isinstance(pos, int) and pos >= 0 else 0
+            for k in range(cnt - 1, pos, -1):       # anything queued after the current track
+                self.cmd("playlist-remove", k)
+            for k in range(pos - 1, -1, -1):        # tracks already played (mpv keeps them)
+                self.cmd("playlist-remove", k)
+            if uri:
+                self.cmd("loadfile", uri, "append")
+
+    def dac_busy(self):
+        """Name of the program holding our DAC, if it is open and not by our mpv."""
+        m = DAC_SPEC_RE.fullmatch(self.dev or "")
+        c = asound_cards().get(m.group(1)) if m else None
+        if not c:
+            return None
+        try:
+            st = open(f"/proc/asound/card{c[0]}/pcm{m.group(2) or 0}p/sub0/status").read()
+        except OSError:
+            return None
+        pm = re.search(r"owner_pid\s*:\s*(\d+)", st)
+        if not pm or (self.proc and int(pm.group(1)) == self.proc.pid):
+            return None
+        try:
+            return open(f"/proc/{pm.group(1)}/comm").read().strip() or f"pid {pm.group(1)}"
+        except OSError:
+            return f"pid {pm.group(1)}"
+
+    # --- the renderer surface run_web uses (same as Upnp)
+    def set_uri(self, uri, meta=None, nxt=False, start=0, sticky=False):
+        if nxt:
+            return self.arm_next(uri)
+        dev = self.device(sticky=sticky and bool(self.dev))
+        if not dev:
+            raise MpvError("no USB DAC connected")
+        with self.txn:
+            self.dev = dev
+            self.cmd("set_property", "audio-device", "alsa/" + dev)
+            if start:
+                self.cmd("loadfile", uri, "replace", -1, f"start={int(start)}")
+            else:
+                self.cmd("loadfile", uri, "replace")
+
+    def play(self):
+        self.cmd("set_property", "pause", False)
+        return "OK"
+
+    def pause(self):
+        self.cmd("set_property", "pause", True)
+        return "OK"
+
+    def stop(self):
+        with self.txn:
+            self.cmd("stop")
+        return "OK"
+
+    def seek(self, sec):
+        self.cmd("seek", int(sec), "absolute")
+        return "OK"
+
+    def position(self):
+        return {"uri": self.get("path") or "", "rel": int(self.get("time-pos") or 0),
+                "dur": int(self.get("duration") or 0)}
+
+    def state(self):
+        if self.get("idle-active"):
+            return "STOPPED"
+        return "PAUSED_PLAYBACK" if self.get("pause") else "PLAYING"
+
+    def quit(self):
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+
+class Stager:
+    """RAM staging: copies the current track and the next few into tmpfs so playback
+    never reads the NAS or the SD card; deletes what has played. Copies land under a
+    .part name and are renamed when complete, so mpv never opens a half-copied file.
+    Only files with its own name pattern are ever deleted, so a staging directory
+    that holds anything else is left alone."""
+    OWN = re.compile(r"[0-9a-f]{16}(\.[a-z0-9]{1,6})?(\.part)?$")
+
+    def __init__(self, d, budget):
+        self.dir, self.budget = d, budget
+        self.want, self.failed, self.busy = [], {}, None
+        self.toobig = {}                            # src -> when: no room for it, play from source
+        self.cv = threading.Condition()
+        self._sweep(keep=set())                     # leftovers from a previous run
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _sweep(self, keep):
+        try:
+            os.makedirs(self.dir, exist_ok=True)
+            for e in os.scandir(self.dir):
+                if (e.is_file(follow_symlinks=False) and self.OWN.match(e.name)
+                        and e.path not in keep and not (e.name.endswith(".part") and keep)):
+                    try:
+                        os.unlink(e.path)
+                    except OSError:
+                        pass
+        except OSError as e:
+            sys.stderr.write(f"stage dir {self.dir}: {e}\n")
+
+    def key(self, src):
+        return os.path.join(self.dir, hashlib.sha1(src.encode()).hexdigest()[:16]
+                            + os.path.splitext(src)[1].lower())
+
+    def set_want(self, srcs):
+        with self.cv:
+            self.want = [s for s in srcs if s]
+            self.cv.notify_all()
+
+    def staged(self, src):
+        p = self.key(src)
+        return p if os.path.exists(p) else None
+
+    def wait(self, src, timeout):
+        """The staged path, or None at once when the track cannot be staged (missing or
+        unreadable source, no longer wanted), or after timeout."""
+        end = time.monotonic() + timeout
+        with self.cv:
+            while not os.path.exists(self.key(src)):
+                left = end - time.monotonic()
+                if (left <= 0 or src not in self.want or src in self.failed
+                        or src in self.toobig or not os.path.exists(src)):
+                    return None
+                self.cv.wait(min(left, 0.5))
+        return self.key(src)
+
+    def status(self):
+        with self.cv:
+            want = list(self.want)
+        try:
+            n = sum(1 for s in want if os.path.exists(self.key(s)))
+            used = sum(e.stat().st_size for e in os.scandir(self.dir)
+                       if e.is_file() and self.OWN.match(e.name))
+        except OSError:
+            n = used = 0
+        return {"staged": n, "wanted": len(want), "bytes": used, "budget": self.budget,
+                "copying": os.path.basename(self.busy) if self.busy else ""}
+
+    def room(self):
+        """Bytes we may still add: the tmpfs's free space and the kernel's MemAvailable,
+        each minus a reserve (staged files already present are already taken off)."""
+        try:
+            sv = os.statvfs(self.dir)
+            fs_free = sv.f_bavail * sv.f_frsize
+        except OSError:
+            fs_free = 0
+        try:
+            avail = int(re.search(r"MemAvailable:\s+(\d+)",
+                                  open("/proc/meminfo").read()).group(1)) * 1024
+        except (OSError, AttributeError):
+            avail = 0
+        return min(fs_free - (256 << 20), avail - (1 << 30))
+
+    def _fail(self, src, why):
+        sys.stderr.write(f"stage failed: {src}: {why}\n")
+        with self.cv:
+            self.failed[src] = time.monotonic()
+            self.cv.notify_all()
+
+    def _run(self):
+        while True:
+            with self.cv:
+                want = list(self.want)
+                for s in [s for s, t in self.failed.items() if time.monotonic() - t > 60]:
+                    del self.failed[s]              # retry a failed source after a minute
+                for s in [s for s, t in self.toobig.items() if time.monotonic() - t > 300]:
+                    del self.toobig[s]              # memory may have freed up
+                failed = set(self.failed) | set(self.toobig)
+            self._sweep(keep={self.key(s) for s in want})   # evict what is no longer wanted
+            todo, total = None, 0
+            for i, s in enumerate(want):
+                if s in failed:
+                    continue
+                try:
+                    sz = os.path.getsize(s)
+                except OSError as e:                # missing, NAS error: fail it, don't wait
+                    self._fail(s, e)
+                    continue
+                if i and total + sz > self.budget:  # the budget never blocks the current track...
+                    break
+                total += sz
+                if not os.path.exists(self.key(s)):
+                    if sz > self.room():            # ...but real free memory does
+                        if i == 0:
+                            sys.stderr.write(f"stage: no room for {s} ({sz >> 20} MiB), "
+                                             "playing it from the source\n")
+                            with self.cv:
+                                self.toobig[s] = time.monotonic()
+                                self.cv.notify_all()
+                            continue
+                        break
+                    todo = s
+                    break
+            if todo is None:
+                with self.cv:
+                    self.cv.wait(5)
+                continue
+            self._copy(todo)
+
+    def _copy(self, src):
+        dst = self.key(src)
+        self.busy = src
+        try:
+            with open(src, "rb") as fi, open(dst + ".part", "wb") as fo:
+                while True:
+                    chunk = fi.read(4 << 20)
+                    if not chunk:
+                        break
+                    fo.write(chunk)
+                    with self.cv:
+                        if src not in self.want:    # the queue moved on: stop copying
+                            raise InterruptedError("no longer wanted")
+            os.replace(dst + ".part", dst)
+            with self.cv:
+                self.failed.pop(src, None)
+        except InterruptedError:
+            pass
+        except OSError as e:
+            if e.errno == 28:                       # ENOSPC: don't re-read GBs every minute
+                with self.cv:
+                    self.toobig[src] = time.monotonic()
+                sys.stderr.write(f"stage: tmpfs full while copying {src}, playing it from the source\n")
+            else:
+                self._fail(src, e)
+        finally:
+            self.busy = None
+            try:
+                os.unlink(dst + ".part")
+            except OSError:
+                pass
+            with self.cv:
+                self.cv.notify_all()
+
+def default_stage_budget():
+    try:
+        kb = int(re.search(r"MemTotal:\s+(\d+)", open("/proc/meminfo").read()).group(1))
+    except (OSError, AttributeError):
+        kb = 4 << 20
+    return min(8 << 30, kb * 1024 * 40 // 100)
+
+# ---------------------------------------------------------------- web server
+QUEUE = []            # [{path, title, artist, album, duration, ...}]
+QIDX = -1             # index of the queue track the WiiM is on (-1 = queue inactive)
+QLOCK = threading.Lock()
+
+def run_web(root):
+    global QIDX
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    ROOT = os.path.abspath(root)
+    if not os.path.isdir(ROOT):
+        sys.exit(f"music root is not a directory: {ROOT}")
+    ip = local_ip()
+    OUT = {"mode": OUTPUT if OUTPUT in ("wiim", "local") else "wiim"}
+    RENDER = {"wiim": None, "local": None}
+    ST = {"s": None}                    # the Stager: created on first use of the local output
+
+    def stager(create=True):
+        if ST["s"] is None and create and STAGE and STAGE != "none":
+            ST["s"] = Stager(STAGE, STAGE_MB << 20 if STAGE_MB else default_stage_budget())
+        return ST["s"]
+    STAGE_AHEAD = 4                     # current + next 3 tracks in RAM (within the budget)
+    NEXT = {"gen": 0}                   # bumps on every queue move; stale next-arming threads drop out
+    LOCAL = {"warn": "", "retries": 0}
+
+    def R():
+        """The active renderer: Upnp (WiiM) or MpvOut (local DAC); same method surface."""
+        global WIIM
+        m = OUT["mode"]
+        if RENDER[m] is None:
+            if m == "local":
+                RENDER[m] = MpvOut(DAC)
+            else:
+                if not WIIM:
+                    WIIM = find_wiim()
+                if not WIIM:
+                    raise OSError("no WiiM found on the network (set WIIM_IP)")
+                RENDER[m] = Upnp(WIIM)
+        return RENDER[m]
+
+    def outputs():
+        dev = dac_device(DAC)
+        return [{"id": "wiim", "name": "WiiM"},
+                {"id": "local", "name": dac_name(dev) or "USB DAC", "present": bool(dev)}]
+
+    ROOT_REAL = os.path.realpath(ROOT)
+
+    def safe_path(rel):
+        # realpath, not normpath: a symlink inside the share must not lead out of it
+        p = os.path.realpath(os.path.join(ROOT_REAL, rel.lstrip("/")))
+        try:
+            return p if os.path.commonpath([ROOT_REAL, p]) == ROOT_REAL else None
+        except ValueError:
+            return None
+
+    # names this board answers to: a DNS-rebinding page gets its own name in Host
+    HOSTS = {"localhost", socket.gethostname().lower(), socket.gethostname().lower() + ".local"}
+
+    def host_ok(host_header):
+        h = (host_header or "").strip().lower()
+        if not h:
+            return True
+        host = h[1:h.find("]")] if h.startswith("[") else h.rsplit(":", 1)[0]
+        try:
+            ipaddress.ip_address(host)
+            return True
+        except ValueError:
+            return host in HOSTS
+
+    def file_url(rel):
+        return f"http://{ip}:{PORT}/files/{urllib.parse.quote(rel)}"
+
+    def upnp_url(rel):
+        # the WiiM's UPnP whitelist rejects ".aif" URLs (fault 714) but plays the
+        # same content as ".aiff"; _file() translates the alias back
+        u = file_url(rel)
+        return u + "f" if rel.lower().endswith(".aif") else u
+
+    def build_queue(rels):
+        q = []
+        for rel in rels:
+            p = safe_path(rel)
+            if not p or not os.path.isfile(p):
+                continue
+            t = read_tags(p)
+            name = os.path.splitext(os.path.basename(p))[0]
+            q.append({"path": rel, "title": t.get("title", name),
+                      "artist": t.get("artist", ""), "album": t.get("album", ""),
+                      "duration": t.get("duration", 0),
+                      "rate": t.get("rate"), "bits": t.get("bits"),
+                      "float": bool(t.get("float"))})
+        with QLOCK:
+            QUEUE[:] = q
+        qsave()
+        return q
+
+    def track_didl(t):
+        return didl(t, upnp_url(t["path"]),
+                    f"http://{ip}:{PORT}/api/art?path={urllib.parse.quote(t['path'])}",
+                    MIME.get(os.path.splitext(t["path"])[1].lower(), "application/octet-stream"))
+
+    def track_uri(t):
+        # local: the RAM copy when staged, else the source file; WiiM: our HTTP URL
+        if OUT["mode"] == "local":
+            src = safe_path(t["path"])
+            st = stager()
+            return (st.staged(src) if st else None) or src
+        return upnp_url(t["path"])
+
+    def track_idents(t):
+        if OUT["mode"] == "local":
+            src = safe_path(t["path"])
+            st = stager(create=False)
+            return {src, st.key(src)} if st else {src}
+        return {urllib.parse.unquote(upnp_url(t["path"]))}
+
+    def stage_window(i):
+        st = stager() if OUT["mode"] == "local" else None
+        if not st:
+            return
+        with QLOCK:
+            srcs = [safe_path(t["path"]) for t in QUEUE[max(i, 0):max(i, 0) + STAGE_AHEAD]]
+        st.set_want(srcs)
+
+    TRANSPORT = threading.RLock()       # one queue decision at a time: play_index, arming the
+                                        # next track, the watcher's advance/resume, stop, output
+    W = {"last_rel": 0, "stopped": 0}   # watcher state that play_index resets
+
+    def set_next(i, gen):
+        """Hand the renderer the following track so it prefetches / advances gaplessly.
+        gen: the queue generation this call belongs to; a newer play/stop/advance wins."""
+        with QLOCK:
+            if NEXT["gen"] != gen:
+                return
+            t = QUEUE[i] if 0 <= i < len(QUEUE) else None
+        r = RENDER.get(OUT["mode"])
+        if r is None:
+            return
+        try:
+            if isinstance(r, MpvOut):
+                st = stager()
+                if t and st:
+                    # wait for the RAM copy, but queue the next track no later than ~30 s
+                    # before the current one ends, from the source if it is not staged:
+                    # gapless matters more than RAM for one track
+                    src = safe_path(t["path"])
+                    while not st.wait(src, 2):
+                        with QLOCK:
+                            if NEXT["gen"] != gen:
+                                return
+                        if src in st.failed or src in st.toobig or not os.path.exists(src):
+                            break
+                        try:
+                            pos = r.position()
+                        except OSError:
+                            pos = {"dur": 0, "rel": 0}
+                        if pos["dur"] and pos["dur"] - pos["rel"] <= 30:
+                            break
+                with TRANSPORT:
+                    with QLOCK:
+                        if NEXT["gen"] != gen:
+                            return              # the queue moved on while we waited
+                    r.arm_next(track_uri(t) if t else "")
+            else:
+                with TRANSPORT:
+                    with QLOCK:
+                        if NEXT["gen"] != gen:
+                            return
+                    r.set_uri(upnp_url(t["path"]) if t else "", track_didl(t) if t else "", nxt=True)
+        except OSError:
+            pass
+
+    def play_index(i, start=0, resume=False):
+        """Start queue entry i. Returns False when a newer action (Stop, another pick, an
+        output switch) superseded this one while it waited for the RAM copy."""
+        global QIDX
+        with TRANSPORT:
+            with QLOCK:
+                if not 0 <= i < len(QUEUE):
+                    raise IndexError(i)
+                t = QUEUE[i]
+                NEXT["gen"] += 1
+                gen = NEXT["gen"]
+            r = R()
+            local = isinstance(r, MpvOut)
+            if local:
+                stage_window(i)
+        if local:
+            st = stager()
+            if st:                              # no lock held here: Stop can cancel us
+                st.wait(safe_path(t["path"]), 120)   # play from RAM, not the NAS
+        with TRANSPORT:
+            with QLOCK:
+                if NEXT["gen"] != gen:
+                    return False
+            if r is not RENDER.get(OUT["mode"]):
+                return False                    # the output was switched meanwhile
+            if local:
+                fresh = read_tags(safe_path(t["path"]))   # cached by mtime+size: cheap
+                with QLOCK:
+                    if i < len(QUEUE) and QUEUE[i] is t:
+                        for k in ("rate", "bits", "duration"):
+                            if fresh.get(k):
+                                t[k] = fresh[k]
+                        t["float"] = bool(fresh.get("float"))
+                r.take_end()                    # forget end events from before this track
+                r.set_uri(track_uri(t), start=start, sticky=resume)
+            else:
+                r.set_uri(upnp_url(t["path"]), track_didl(t))
+            r.play()
+            with QLOCK:
+                QIDX = i
+            W["last_rel"], W["stopped"] = start, 0
+            LOCAL.pop("paused_at", None)
+        qsave()
+        threading.Thread(target=set_next, args=(i + 1, gen), daemon=True).start()
+        return True
+
+    def our_index(uri):
+        u = uri or ""
+        if OUT["mode"] != "local":
+            u = urllib.parse.unquote(u)
+        with QLOCK:
+            for i, t in enumerate(QUEUE):
+                if u in track_idents(t):
+                    return i
+        return -1
+
+    # -------------------------------------------------- library index + thumbs
+    rk = hashlib.sha1(ROOT.encode()).hexdigest()[:10]
+    LIBFILE = os.path.join(CACHE_DIR, f"library-{rk}.json")
+    QFILE = os.path.join(CACHE_DIR, f"queue-{rk}.json")
+    THUMBDIR = os.path.join(CACHE_DIR, "thumbs")
+    os.makedirs(THUMBDIR, exist_ok=True)
+    LIB = jload(LIBFILE, {"albums": {}})
+    HIDDENFILE = os.path.join(CACHE_DIR, "hidden.json")   # excluded top-level library sources
+    HIDDEN = set(jload(HIDDENFILE, []))
+    SCAN = {"running": False, "count": len(LIB["albums"])}
+    SLOCK = threading.Lock()
+    THUMBSEM = threading.Semaphore(4)     # don't hammer gvfs with parallel art reads
+    # "#recycle", "#snapshot" and "@eaDir" are Synology system folders; SMB hides them, NFS does not
+    ART_SKIP = {"artwork", "art", "covers", "scans", "art&info", "#recycle", "#snapshot", "@eadir"}
+
+    def guess_names(rel, tags):
+        base = os.path.basename(rel) or pretty_name(ROOT)
+        rawparent = os.path.basename(os.path.dirname(rel))
+        parent = pretty_name(rawparent)
+        artist = tags.get("albumartist") or tags.get("artist") or ""
+        album = tags.get("album") or base
+        if not artist:
+            # year/batch dirs ("2012", "2013 Vinyl") and share mount dirs
+            # aren't artists — prefer splitting an "Artist - Album" name
+            batchy = (not parent or rawparent.startswith("smb-share:")
+                      or re.match(r"\d{4}([^A-Za-z].*)?$", parent))
+            if " - " in base and (batchy or base.lower().startswith(parent.lower())):
+                artist, _, rest = base.partition(" - ")
+                if album == base and rest:
+                    album = rest
+            elif parent and not batchy:      # Artist/Album folder layout
+                artist = parent
+            elif " - " in base:
+                artist, _, rest = base.partition(" - ")
+                if album == base and rest:
+                    album = rest
+            else:
+                artist = "Unknown"
+        return artist.strip() or "Unknown", album.strip() or base
+
+    SIDE_RE = re.compile(r"(side|dis[ck]|cd|lp)[\s_.-]*"
+                         r"([0-9]{1,3}|[ab]|one|two|three|four)?$", re.I)
+
+    def scanner(force=False):
+        with SLOCK:
+            if SCAN["running"]:
+                return
+            SCAN["running"] = True
+        albums, seen, dirty = LIB["albums"], set(), 0
+        sides = {}                  # parent rel -> "cached" | "fresh"
+        try:
+            for dirpath, dirnames, filenames in os.walk(ROOT):
+                dirnames[:] = [d for d in dirnames
+                               if not d.startswith(".") and d.lower() not in ART_SKIP]
+                audio = sorted(f for f in filenames
+                               if os.path.splitext(f)[1].lower() in AUDIO_EXTS)
+                if not audio:
+                    continue
+                rel = os.path.relpath(dirpath, ROOT)
+                rel = "" if rel == "." else rel
+                base = os.path.basename(rel)
+                if rel and SIDE_RE.fullmatch(base) and os.path.dirname(rel):
+                    # "Side 1"/"Disc 2" dirs are one album at the parent folder;
+                    # name comes from folder names only (tags in these rips lie)
+                    arel = os.path.dirname(rel)
+                    seen.add(arel)
+                    state = sides.get(arel)
+                    if state == "cached":
+                        continue
+                    if state == "fresh":
+                        albums[arel]["tracks"] += len(audio)
+                        continue
+                    try:
+                        amt = os.stat(os.path.dirname(dirpath)).st_mtime
+                    except OSError:
+                        continue
+                    prev = albums.get(arel)
+                    if prev and prev.get("mtime") == amt and not force:
+                        sides[arel] = "cached"
+                        continue
+                    artist, album = guess_names(arel, {})
+                    albums[arel] = {"mtime": amt, "artist": artist, "album": album,
+                                    "tracks": len(audio),
+                                    "track1": os.path.join(rel, audio[0])}
+                    sides[arel] = "fresh"
+                else:
+                    seen.add(rel)
+                    try:
+                        mt = os.stat(dirpath).st_mtime
+                    except OSError:
+                        continue
+                    prev = albums.get(rel)
+                    if prev and prev.get("mtime") == mt and not force:
+                        continue
+                    tags = read_tags(os.path.join(dirpath, audio[0]))
+                    artist, album = guess_names(rel, tags)
+                    albums[rel] = {"mtime": mt, "artist": artist, "album": album,
+                                   "tracks": len(audio),
+                                   "track1": os.path.join(rel, audio[0]) if rel else audio[0]}
+                SCAN["count"] = len(albums)
+                dirty += 1
+                if dirty % 25 == 0:
+                    jsave(LIBFILE, LIB)
+            for k in list(albums):
+                if k not in seen:
+                    del albums[k]
+            SCAN["count"] = len(albums)
+            jsave(LIBFILE, LIB)
+        finally:
+            SCAN["running"] = False
+
+    def make_thumb(absdir, track1_abs):
+        art = folder_art(absdir) or (read_art(track1_abs) if track1_abs else None)
+        if not art:
+            return None
+        import io
+        try:
+            from PIL import Image
+        except ImportError:                 # no python3-pil: serve the original image
+            return art[1] if len(art[1]) <= 8 << 20 else None
+        img = Image.open(io.BytesIO(art[1])).convert("RGB")
+        img.thumbnail((320, 320))
+        out = io.BytesIO()
+        img.save(out, "JPEG", quality=85)
+        return out.getvalue()
+
+    def qsave():
+        with QLOCK:
+            jsave(QFILE, {"root": ROOT, "queue": QUEUE, "qindex": QIDX})
+
+    saved = jload(QFILE, None)
+    if saved and saved.get("root") == ROOT:
+        with QLOCK:
+            QUEUE[:] = saved.get("queue", [])
+            # keep the queue but start idle: a qindex saved mid-play (Desktop button, crash)
+            # made the watcher "resume" it seconds after start, or hours later when a DAC
+            # appeared. The WiiM keeps playing on its own, so there it is still followed.
+            QIDX = saved.get("qindex", -1) if OUT["mode"] == "wiim" else -1
+    threading.Thread(target=scanner, daemon=True).start()
+
+    def end_queue(warn=""):
+        global QIDX
+        with TRANSPORT:
+            with QLOCK:
+                QIDX = -1
+                NEXT["gen"] += 1
+            if warn:
+                LOCAL["warn"] = warn
+        qsave()
+
+    def local_stopped(i, n, r):
+        """mpv went idle while queue entry i was current: decide from mpv's end-file reason."""
+        global QIDX
+        e = r.take_end()
+        reason = e["reason"] if e else None
+        k = our_index(e.get("path")) if e and e.get("path") else -1
+        if k >= 0 and k != i:                   # it was the armed next track that ended/failed:
+            with TRANSPORT:                     # the queue had moved on to it
+                with QLOCK:
+                    if QIDX != i:
+                        return
+                    QIDX = k
+                    NEXT["gen"] += 1
+            i, W["last_rel"] = k, 0
+            qsave()
+        if LOCAL.pop("lost_stop", False):
+            reason = "lost"                     # we stopped it: the DAC had vanished
+        if reason is None:
+            W["stopped"] += 1                   # no event yet: give it one more tick
+            if W["stopped"] < 2:
+                return
+            with QLOCK:
+                qdur = QUEUE[i].get("duration", 0) if i < len(QUEUE) else 0
+            reason = "eof" if qdur and W["last_rel"] >= qdur - 5 else "error"
+        W["stopped"] = 0
+        if reason == "eof":                     # the track ended; the next one was not armed
+            LOCAL["retries"] = 0
+            if i + 1 < n:
+                play_index(i + 1)
+            else:
+                end_queue()
+            return
+        if reason in ("stop", "quit", "redirect"):
+            return                              # our own stop/replace; the user's sets QIDX=-1
+        # error or lost: why?
+        if not r.device(sticky=True):
+            LOCAL["warn"] = "USB DAC disconnected - will resume when it is back"
+            return                              # keep QIDX and the position: wait for it
+        busy = r.dac_busy()
+        if busy:
+            LOCAL["warn"] = f"The DAC is in use by another program ({busy}) - will start when it is free"
+            return                              # wait until it is free, keep the position
+        if e and "audio output" in e.get("error", ""):
+            if LOCAL["retries"] < 2:            # the DAC refused, nobody holds it: retry, then stop
+                LOCAL["retries"] += 1
+                LOCAL["resume_at"] = W["last_rel"]
+                play_index(i, start=max(0, W["last_rel"] - 1), resume=True)
+            else:
+                LOCAL["retries"] = 0
+                end_queue("The DAC could not be opened - check it and press play")
+            return
+        with QLOCK:
+            t = QUEUE[i] if i < len(QUEUE) else {}
+        src = safe_path(t.get("path", "")) if t else None
+        if not src or not os.path.exists(src):  # NAS down, file renamed: pause, don't skip
+            LOCAL["paused_at"] = (i, W["last_rel"])
+            end_queue("Music source unreachable - paused; press play to retry")
+            return
+        if LOCAL["retries"] < 2:
+            LOCAL["retries"] += 1
+            LOCAL["resume_at"] = W["last_rel"]
+            play_index(i, start=max(0, W["last_rel"] - 1), resume=True)
+            return
+        LOCAL["retries"] = 0                    # this file will not play
+        if i + 1 < n:
+            LOCAL["warn"] = f"Skipped a track that would not play: {t.get('title', '')}"
+            play_index(i + 1)
+        else:
+            end_queue(f"A track would not play: {t.get('title', '')}")
+
+    def watch_once():
+        global QIDX
+        with QLOCK:
+            i, n = QIDX, len(QUEUE)
+        if i < 0 or not n:
+            W["stopped"] = 0
+            return
+        r = R()
+        local = isinstance(r, MpvOut)
+        pos, tstate = r.position(), r.state()
+        j = our_index(pos["uri"])
+        if pos["uri"] and j < 0:
+            end_queue()                         # another source took the device: stand down
+            return
+        if j >= 0 and j != i:                   # the device advanced on its own (gapless)
+            with TRANSPORT:
+                with QLOCK:
+                    if QIDX != i:
+                        return                  # a user action got there first
+                    QIDX = j
+                    NEXT["gen"] += 1
+                    gen = NEXT["gen"]
+                stage_window(j)
+            qsave()
+            W["last_rel"], W["stopped"] = pos["rel"], 0
+            LOCAL["retries"] = 0
+            threading.Thread(target=set_next, args=(j + 1, gen), daemon=True).start()
+            return
+        if tstate == "STOPPED":
+            if local:
+                local_stopped(i, n, r)
+                return
+            W["stopped"] += 1                   # WiiM: no events, judge from position
+            if W["stopped"] >= 2:
+                with QLOCK:
+                    qdur = QUEUE[i].get("duration", 0) if i < len(QUEUE) else 0
+                dur = pos["dur"] or qdur
+                W["stopped"] = 0
+                if dur and W["last_rel"] >= dur - 5 and i + 1 < n:
+                    play_index(i + 1)
+                else:
+                    end_queue()                 # user stop, or end of queue
+            return
+        W["stopped"] = 0
+        if local and tstate == "PLAYING":
+            # mpv may keep its clock running with no audio output after the DAC vanishes:
+            # trust the kernel's view of the PCM, not mpv's state
+            if not hw_params(r.dev):
+                LOCAL["lost"] = LOCAL.get("lost", 0) + 1
+                if LOCAL["lost"] >= 2:
+                    LOCAL["lost"] = 0
+                    LOCAL["lost_stop"] = True
+                    r.stop()                    # -> idle -> local_stopped() resumes
+                    return
+            else:
+                LOCAL["lost"] = 0
+                if LOCAL["warn"]:
+                    LOCAL["warn"] = ""
+                if LOCAL["retries"] and pos["rel"] > LOCAL.get("resume_at", 0) + 20:
+                    LOCAL["retries"] = 0        # it has played on fine since the last resume
+        if pos["rel"]:
+            W["last_rel"] = pos["rel"]
+
+    def watcher():
+        """Owns queue advancement and recovery; one bad tick must never end it."""
+        while True:
+            time.sleep(1 if OUT["mode"] == "local" else 2)
+            try:
+                watch_once()
+            except Exception:
+                import traceback
+                sys.stderr.write("watcher: " + traceback.format_exc())
+
+    # (the watcher starts after the port is bound: see the end of run_web)
+
+    class H(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def setup(self):
+            super().setup()
+            # keep the stream hot: no Nagle + a fat send buffer
+            self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4 << 20)
+
+        def log_message(self, fmt, *a):
+            first = str(a[0] if a else "")
+            if not any(s in first for s in ("/api/status", "/api/thumb", "/api/library")):
+                sys.stderr.write(f"{self.client_address[0]} {fmt % a}\n")
+
+        def _json(self, obj, code=200):
+            body = json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _bytes(self, body, mime, code=200):
+            self.send_response(code)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_HEAD(self):
+            if not host_ok(self.headers.get("Host")):
+                self.send_error(403); return
+            if self.path.startswith("/files/"):
+                self._file(head=True)
+            else:
+                self.send_error(404)
+
+        def do_GET(self):
+            if not host_ok(self.headers.get("Host")):
+                self.send_error(403); return
+            u = urllib.parse.urlparse(self.path)
+            qs = urllib.parse.parse_qs(u.query)
+            if u.path == "/":
+                self._bytes(INDEX.encode(), "text/html; charset=utf-8")
+            elif u.path == "/now":
+                self._bytes(NOW.encode(), "text/html; charset=utf-8")
+            elif u.path == "/manifest.webmanifest":
+                self._bytes(json.dumps({
+                    "name": "Pure Audio", "short_name": "Pure Audio",
+                    "start_url": "/", "display": "standalone",
+                    "background_color": "#141210", "theme_color": "#141210",
+                    "icons": [{"src": f"/icon-{s}.png", "sizes": f"{s}x{s}",
+                               "type": "image/png", "purpose": "any maskable"}
+                              for s in (192, 512)],
+                }).encode(), "application/manifest+json")
+            elif re.fullmatch(r"/icon-(192|512)\.png", u.path):
+                self._icon(int(u.path[6:-4]))
+            elif u.path == "/api/browse":
+                self._browse(qs.get("path", [""])[0])
+            elif u.path == "/api/status":
+                self._status()
+            elif u.path == "/api/library":
+                with QLOCK:
+                    items = [{"dir": k, "artist": v["artist"], "album": v["album"],
+                              "tracks": v["tracks"], "track1": v.get("track1", "")}
+                             for k, v in LIB["albums"].items()
+                             if not any(k == h or k.startswith(h + "/") for h in HIDDEN)]
+                items.sort(key=lambda a: (a["artist"].lower(), a["album"].lower()))
+                self._json({"albums": items, "scanning": SCAN["running"],
+                            "count": SCAN["count"]})
+            elif u.path == "/api/thumb":
+                # parse_qs already decoded once — see /api/art
+                self._thumb(qs.get("dir", [""])[0])
+            elif u.path == "/api/art":
+                # parse_qs already URL-decoded once; a second unquote would eat
+                # literal %NN in gvfs share names ("share=country%20cd")
+                p = safe_path(qs.get("path", [""])[0])
+                art = read_art(p) if p and os.path.isfile(p) else None
+                if art:
+                    mime = art[0] if art[0] in ("image/jpeg", "image/png", "image/webp",
+                                                "image/gif") else "image/jpeg"
+                    self._bytes(art[1], mime)   # the type comes from file tags: allow-list it
+                else:
+                    self.send_error(404)
+            elif u.path.startswith("/files/"):
+                self._file()
+            else:
+                self.send_error(404)
+
+        def do_POST(self):
+            # no login on the LAN, so: JSON only (a page in a LAN browser can POST text/plain
+            # with no preflight), same origin only, and a Host this board answers to
+            if not host_ok(self.headers.get("Host")):
+                self._json({"error": "forbidden host"}, 403); return
+            ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            if ctype != "application/json":
+                self._json({"error": "Content-Type must be application/json"}, 415); return
+            origin = self.headers.get("Origin")
+            if origin and urllib.parse.urlparse(origin).netloc.lower() != \
+                    (self.headers.get("Host") or "").strip().lower():
+                self._json({"error": "cross-origin request refused"}, 403); return
+            n = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads(self.rfile.read(n) or b"{}")
+            except ValueError:
+                self._json({"error": "bad json"}, 400); return
+            try:
+                if self.path == "/api/queue":
+                    q = build_queue(body.get("tracks", []))
+                    if not q:
+                        self._json({"error": "no playable tracks"}, 400); return
+                    play_index(min(int(body.get("index", 0)), len(q) - 1))
+                    self._json({"ok": "OK", "queue": q})
+                elif self.path == "/api/control":
+                    self._control(body)
+                elif self.path == "/api/output":
+                    self._output(body.get("out"))
+                elif self.path == "/api/mode" and not PA_MODE:
+                    self._json({"error": "only in Pure Audio mode"}, 403)
+                elif self.path == "/api/mode" and body.get("cmd") == "desktop":
+                    # leave Pure Audio: a polkit rule lets this user start exactly this unit
+                    r = subprocess.run(["systemctl", "start", "--no-block", "pure-audio-exit.service"],
+                                       capture_output=True, text=True, timeout=15)
+                    if r.returncode:
+                        self._json({"error": "could not start the desktop: "
+                                    + (r.stderr.strip() or f"exit {r.returncode}")}, 500)
+                    else:
+                        self._json({"ok": "starting the desktop"})
+                elif self.path == "/api/mode" and body.get("cmd") == "reboot":
+                    # restart to the desktop: the same polkit rule allows exactly this unit
+                    r = subprocess.run(["systemctl", "start", "--no-block", "pure-audio-reboot.service"],
+                                       capture_output=True, text=True, timeout=15)
+                    if r.returncode:
+                        self._json({"error": "could not restart: "
+                                    + (r.stderr.strip() or f"exit {r.returncode}")}, 500)
+                    else:
+                        self._json({"ok": "restarting"})
+                elif self.path == "/api/mode" and body.get("cmd") == "poweroff":
+                    # shut the board down: the same polkit rule allows exactly this unit
+                    r = subprocess.run(["systemctl", "start", "--no-block", "pure-audio-poweroff.service"],
+                                       capture_output=True, text=True, timeout=15)
+                    if r.returncode:
+                        self._json({"error": "could not shut down: "
+                                    + (r.stderr.strip() or f"exit {r.returncode}")}, 500)
+                    else:
+                        self._json({"ok": "shutting down"})
+                elif self.path == "/api/rescan":
+                    threading.Thread(target=scanner, args=(bool(body.get("force")),),
+                                     daemon=True).start()
+                    self._json({"ok": "scanning"})
+                else:
+                    self.send_error(404)
+            except IndexError:
+                self._json({"error": "bad index"}, 400)
+            except OSError as e:
+                who = OUT["mode"] == "local" and "USB DAC output" or "WiiM unreachable"
+                self._json({"error": f"{who}: {e}"}, 502)
+
+        def _output(self, out):
+            global QIDX
+            if out not in ("wiim", "local"):
+                self._json({"error": "unknown output"}, 400); return
+            if out != OUT["mode"]:
+                with TRANSPORT:                 # a play_index waiting for RAM sees gen move on
+                    with QLOCK:
+                        QIDX = -1
+                        NEXT["gen"] += 1
+                    try:
+                        if RENDER[OUT["mode"]] is not None:
+                            RENDER[OUT["mode"]].stop()
+                    except OSError:
+                        pass
+                    OUT["mode"] = out
+                    LOCAL.pop("paused_at", None)
+                qsave()
+            self._json({"ok": "OK", "output": out})
+
+        def _control(self, body):
+            global QIDX
+            cmd, val = body.get("cmd"), body.get("val")
+            with QLOCK:
+                i, n = QIDX, len(QUEUE)
+            if cmd == "pause":
+                self._json({"ok": R().pause()})
+            elif cmd == "resume":
+                if i < 0 and n and OUT["mode"] == "local":
+                    pi, prel = LOCAL.get("paused_at") or (0, 0)   # after a NAS outage: same spot
+                    LOCAL["warn"] = ""
+                    play_index(min(pi, n - 1), start=max(0, prel - 1)); self._json({"ok": "OK"})
+                else:
+                    self._json({"ok": R().play()})
+            elif cmd == "stop":
+                with TRANSPORT:                 # cancels a play_index still waiting for RAM
+                    with QLOCK:
+                        QIDX = -1
+                        NEXT["gen"] += 1
+                    LOCAL.pop("paused_at", None)
+                    res = R().stop()
+                qsave()
+                self._json({"ok": res})
+            elif cmd == "next":
+                if 0 <= i and i + 1 < n:
+                    play_index(i + 1); self._json({"ok": "OK"})
+                else:
+                    self._json({"error": "end of queue"}, 400)
+            elif cmd == "prev":
+                try:
+                    rel = R().position()["rel"]
+                except OSError:
+                    rel = 0
+                if rel > 5 or i <= 0:
+                    R().seek(0); self._json({"ok": "OK"})   # restart current track
+                else:
+                    play_index(i - 1); self._json({"ok": "OK"})
+            elif cmd == "seek":
+                self._json({"ok": R().seek(int(val))})
+            elif cmd == "vol":
+                if OUT["mode"] == "local":
+                    self._json({"error": "Volume is on your amplifier: Pure Audio keeps the "
+                                         "signal bit-perfect"}, 400)
+                else:
+                    self._json({"ok": api(f"setPlayerCmd:vol:{max(0, min(100, int(val)))}")})
+            elif cmd == "jump":
+                play_index(int(val)); self._json({"ok": "OK"})
+            else:
+                self._json({"error": "unknown cmd"}, 400)
+
+        def _browse(self, rel):
+            p = safe_path(rel)  # parse_qs already decoded once — a 2nd unquote eats gvfs literal %NN
+            if not p or not os.path.isdir(p):
+                self._json({"error": "not a directory"}, 404); return
+            dirs, files = [], []
+            try:
+                entries = sorted(os.scandir(p), key=lambda e: e.name.lower())
+            except OSError as e:
+                self._json({"error": str(e)}, 500); return
+            relbase = os.path.relpath(p, ROOT)
+            relbase = "" if relbase == "." else relbase
+            for e in entries:
+                if e.name.startswith(".") or e.name in ("#recycle", "#snapshot", "@eaDir"):
+                    continue
+                childrel = os.path.join(relbase, e.name) if relbase else e.name
+                if childrel in HIDDEN:                 # user-hidden library source
+                    continue
+                if e.is_dir(follow_symlinks=False):
+                    dirs.append({"name": pretty_name(e.name), "path": childrel})
+                elif os.path.splitext(e.name)[1].lower() in AUDIO_EXTS:
+                    files.append({"name": e.name, "path": childrel, **read_tags(e.path)})
+            files.sort(key=lambda f: (int(re.match(r"\d+", f.get("tracknumber", "")
+                                                   or "9999").group()), f["name"].lower()))
+            if not files:
+                # vinyl rips split across "Side 1"/"Side 2" dirs: flatten so the
+                # album plays as one folder
+                for d in dirs:
+                    if not SIDE_RE.fullmatch(d["name"]):
+                        continue
+                    try:
+                        subs = sorted(os.scandir(os.path.join(p, d["name"])),
+                                      key=lambda e: e.name.lower())
+                    except OSError:
+                        continue
+                    for e in subs:
+                        if os.path.splitext(e.name)[1].lower() in AUDIO_EXTS:
+                            files.append({"name": f"{d['name']} · {e.name}",
+                                          "path": os.path.join(d["path"], e.name),
+                                          **read_tags(e.path)})
+            self._json({"path": relbase, "dirs": dirs, "files": files})
+
+        def _status(self):
+            # LinkPlay reports missing fields as the literal string "unknow"
+            norm = lambda v: "" if str(v).lower() in ("unknow", "unknown", "none") else v
+            with QLOCK:
+                q, i = list(QUEUE), QIDX
+            out = {"queue": q, "qindex": i, "status": "stop", "curpos": 0, "totlen": 0,
+                   "vol": 0, "mute": False, "title": "", "artist": "", "album": "",
+                   "sampleRate": "", "bitDepth": "", "bitRate": "",
+                   "output": OUT["mode"], "outputs": outputs(), "pamode": PA_MODE}
+            if OUT["mode"] == "local":
+                self._status_local(out, q)
+                self._json(out); return
+            try:
+                up = R()
+                pos, tstate = up.position(), up.state()
+                out["status"] = {"PLAYING": "play", "TRANSITIONING": "play",
+                                 "PAUSED_PLAYBACK": "pause"}.get(tstate, "stop")
+                out["curpos"] = pos["rel"] * 1000
+                out["totlen"] = pos["dur"] * 1000
+                j = our_index(pos["uri"])
+                if j >= 0:
+                    out["qindex"] = j
+                    t = q[j]
+                    out["title"], out["artist"] = t["title"], t.get("artist", "")
+                    out["album"] = t.get("album", "")
+                    if not out["totlen"] and t.get("duration"):
+                        out["totlen"] = t["duration"] * 1000
+            except OSError as e:
+                out["warn"] = f"WiiM unreachable: {e}"   # warn, not error: the page stays usable
+                self._json(out); return
+            try:
+                st = json.loads(api("getPlayerStatus"))
+                out["vol"] = int(st.get("vol", 0))
+                out["mute"] = st.get("mute") == "1"
+                if not out["title"]:        # another source is playing — show its info
+                    out["title"] = html.unescape(norm(hexdec(st.get("Title", ""))))
+                    out["artist"] = html.unescape(norm(hexdec(st.get("Artist", ""))))
+                    out["album"] = html.unescape(norm(hexdec(st.get("Album", ""))))
+            except (ValueError, OSError):
+                pass
+            try:
+                meta = json.loads(api("getMetaInfo")).get("metaData", {})
+                out["sampleRate"] = norm(meta.get("sampleRate"))
+                out["bitDepth"] = norm(meta.get("bitDepth"))
+                out["bitRate"] = norm(meta.get("bitRate"))
+            except (ValueError, OSError):
+                pass
+            with QLOCK:
+                t = QUEUE[out["qindex"]] if 0 <= out["qindex"] < len(QUEUE) else None
+            if t:                           # source-file truth beats the decoder's
+                if t.get("rate"):           # 32-bit buffer report
+                    out["sampleRate"] = t["rate"]
+                if t.get("bits"):
+                    out["bitDepth"] = t["bits"]
+            self._json(out)
+
+        def _status_local(self, out, q):
+            r = R()
+            dev = dac_device(DAC)
+            out["dac"] = dac_name(dev)
+            st = stager(create=False)
+            if st:
+                out["stage"] = st.status()
+            if not dev:
+                out["warn"] = "No USB DAC connected"
+            try:
+                pos, tstate = r.position(), r.state()
+            except OSError as e:
+                out["warn"] = f"player: {e}"; return
+            out["status"] = {"PLAYING": "play", "PAUSED_PLAYBACK": "pause"}.get(tstate, "stop")
+            out["curpos"], out["totlen"] = pos["rel"] * 1000, pos["dur"] * 1000
+            j = our_index(pos["uri"])
+            if j >= 0:
+                t = q[j]
+                out["qindex"] = j
+                out["title"], out["artist"], out["album"] = (t["title"], t.get("artist", ""),
+                                                             t.get("album", ""))
+                out["sampleRate"], out["bitDepth"] = t.get("rate") or "", t.get("bits") or ""
+                if not out["totlen"] and t.get("duration"):
+                    out["totlen"] = t["duration"] * 1000
+                out["fromRam"] = bool(st) and pos["uri"] == st.key(safe_path(t["path"]))
+            hw = hw_params(r.dev or dev)
+            if hw:
+                out["device"] = hw
+            if j >= 0 and out["status"] != "stop":
+                ms = {"codec": r.get("audio-codec-name"), "volume": r.get("volume"),
+                      "mute": r.get("mute"), "speed": r.get("speed"), "af": r.get("af"),
+                      "out": r.get("audio-out-params") or {}}
+                ok, note = bp_verdict(q[j], r.get("audio-params") or {}, hw, ms)
+                out["bitperfect"], out["bpnote"] = ok, note
+            if LOCAL["warn"]:
+                out["warn"] = LOCAL["warn"]
+
+        def _icon(self, size):
+            fp = os.path.join(THUMBDIR, f"appicon-{size}.png")
+            try:
+                with open(fp, "rb") as f:
+                    data = f.read()
+            except OSError:
+                import io
+                from PIL import Image, ImageDraw
+                s = size
+                img = Image.new("RGB", (s, s), "#141210")
+                d = ImageDraw.Draw(img)
+                c, r = s / 2, s * 0.42                  # vinyl disc
+                d.ellipse([c - r, c - r, c + r, c + r], fill="#241f1a")
+                for k in (0.92, 0.78, 0.64, 0.50):      # grooves
+                    g = r * k
+                    d.ellipse([c - g, c - g, c + g, c + g], outline="#332d26",
+                              width=max(1, s // 128))
+                lr = r * 0.36                           # ARMED-orange label
+                d.ellipse([c - lr, c - lr, c + lr, c + lr], fill="#e85020")
+                hr = s * 0.022                          # spindle hole
+                d.ellipse([c - hr, c - hr, c + hr, c + hr], fill="#141210")
+                out = io.BytesIO()
+                img.save(out, "PNG")
+                data = out.getvalue()
+                try:
+                    with open(fp, "wb") as f:
+                        f.write(data)
+                except OSError:
+                    pass
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "max-age=86400")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _thumb(self, rel):
+            p = safe_path(rel)
+            if not p or not os.path.isdir(p):
+                self.send_error(404); return
+            with QLOCK:
+                entry = LIB["albums"].get(rel, {})
+            key = hashlib.sha1(f"{ROOT}\0{rel}\0{entry.get('mtime', 0)}".encode()).hexdigest()
+            fp = os.path.join(THUMBDIR, key + ".jpg")
+            try:
+                with open(fp, "rb") as f:
+                    data = f.read()               # b"" = cached "no art"
+            except OSError:
+                with THUMBSEM:
+                    t1a = safe_path(entry["track1"]) if entry.get("track1") else None
+                    if not t1a:
+                        try:
+                            for e in sorted(os.scandir(p), key=lambda e: e.name):
+                                if os.path.splitext(e.name)[1].lower() in AUDIO_EXTS:
+                                    t1a = e.path; break
+                        except OSError:
+                            pass
+                    try:
+                        data = make_thumb(p, t1a) or b""
+                    except Exception:
+                        data = b""
+                    try:
+                        with open(fp, "wb") as f:
+                            f.write(data)
+                    except OSError:
+                        pass
+            if data:
+                self.send_response(200)
+                self.send_header("Content-Type",
+                                 "image/png" if data[:4] == b"\x89PNG" else "image/jpeg")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "max-age=86400")
+                self.end_headers()
+                self.wfile.write(data)
+            else:
+                self.send_error(404)
+
+        def _file(self, head=False):
+            rel = urllib.parse.unquote(self.path[len("/files/"):]).split("?")[0]
+            path = safe_path(rel)
+            if (not path or not os.path.isfile(path)) and rel.lower().endswith(".aiff"):
+                path = safe_path(rel[:-1])          # upnp_url() alias: .aif served as .aiff
+            if (not path or not os.path.isfile(path)
+                    or os.path.splitext(path)[1].lower() not in AUDIO_EXTS):
+                self.send_error(404); return             # audio only: the WiiM needs nothing else
+            size = os.path.getsize(path); start, end = 0, size - 1
+            m = re.match(r"bytes=(\d*)-(\d*)", self.headers.get("Range") or "")
+            if m:
+                if m.group(1): start = int(m.group(1))
+                if m.group(2): end = min(int(m.group(2)), size - 1)
+            mime = MIME.get(os.path.splitext(path)[1].lower(), "application/octet-stream")
+            self.send_response(206 if m else 200)
+            self.send_header("Content-Type", mime)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(end - start + 1))
+            if m: self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self.end_headers()
+            if head: return
+            with open(path, "rb") as f:
+                f.seek(start); left = end - start + 1
+                while left > 0:
+                    chunk = f.read(min(1 << 20, left))
+                    if not chunk: break
+                    try: self.wfile.write(chunk)
+                    except (BrokenPipeError, ConnectionResetError): return
+                    left -= len(chunk)
+
+    print(f"Pure Audio player: http://{ip}:{PORT}/  (root: {ROOT}, output: {OUT['mode']}, "
+          f"WiiM: {WIIM or 'auto'}, DAC: {DAC} -> {dac_device(DAC) or 'none connected'}, "
+          f"RAM stage: {STAGE if STAGE and STAGE != 'none' else 'off'})", flush=True)
+    try:
+        srv = ThreadingHTTPServer(("0.0.0.0", PORT), H)
+    except OSError as e:                    # port in use: exit before any thread runs
+        sys.exit(f"cannot listen on port {PORT}: {e}")
+    threading.Thread(target=watcher, daemon=True).start()
+    try:
+        srv.serve_forever()
+    finally:
+        if RENDER["local"] is not None:
+            RENDER["local"].quit()
+
+# ---------------------------------------------------------------- one-shot CLI
+def run_serve_dir(d):
+    # legacy background mode used by `wiim-hires <file>`
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    ROOT = os.path.abspath(d)
+    class H(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        def setup(self):
+            super().setup()
+            self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4 << 20)
+        def do_HEAD(self): self._serve(True)
+        def do_GET(self): self._serve(False)
+        def _serve(self, head):
+            path = os.path.normpath(os.path.join(ROOT, urllib.parse.unquote(self.path).lstrip("/")))
+            if not path.startswith(ROOT) or not os.path.isfile(path):
+                self.send_error(404); return
+            size = os.path.getsize(path); start, end = 0, size - 1
+            m = re.match(r"bytes=(\d*)-(\d*)", self.headers.get("Range") or "")
+            if m:
+                if m.group(1): start = int(m.group(1))
+                if m.group(2): end = min(int(m.group(2)), size - 1)
+            self.send_response(206 if m else 200)
+            self.send_header("Content-Type",
+                             MIME.get(os.path.splitext(path)[1].lower(), "application/octet-stream"))
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(end - start + 1))
+            if m: self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self.end_headers()
+            if head: return
+            with open(path, "rb") as f:
+                f.seek(start); left = end - start + 1
+                while left > 0:
+                    chunk = f.read(min(1 << 20, left))
+                    if not chunk: break
+                    try: self.wfile.write(chunk)
+                    except (BrokenPipeError, ConnectionResetError): return
+                    left -= len(chunk)
+        def log_message(self, *a): pass
+    ThreadingHTTPServer(("0.0.0.0", PORT), H).serve_forever()
+
+def run_push(fname):
+    f = os.path.abspath(fname)
+    if not os.path.isfile(f):
+        sys.exit(f"not a file: {f}")
+    kill_server()
+    os.makedirs(os.path.dirname(PIDFILE), exist_ok=True)
+    p = subprocess.Popen([sys.executable, os.path.abspath(__file__), "--serve", os.path.dirname(f)],
+                         start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    open(PIDFILE, "w").write(str(p.pid))
+    url = f"http://{local_ip()}:{PORT}/{urllib.parse.quote(os.path.basename(f))}"
+    resp = api("setPlayerCmd:play:" + url)
+    print(f"pushed to WiiM ({resp}): {os.path.basename(f)}")
+    import time; time.sleep(4)
+    status()
+
+INDEX = r"""<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#141210">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<title>Pure Audio</title>
+<style>
+:root { --bg:#141210; --panel:#1d1a17; --panel2:#242019; --fg:#e8e2da; --dim:#9a917f;
+        --acc:#e85020; --acc2:#ff7a4d; --line:#332d26; }
+* { box-sizing:border-box; margin:0; }
+html,body { height:100%; }
+body { background:var(--bg); color:var(--fg); font:15px/1.45 system-ui,sans-serif;
+       display:flex; flex-direction:column; }
+header { display:flex; align-items:center; gap:12px; padding:10px 16px;
+         border-bottom:1px solid var(--line); background:var(--panel); }
+header h1 { font-size:17px; letter-spacing:.5px; }
+header h1 b { color:var(--acc); }
+#tabs { display:flex; gap:2px; margin-left:16px; }
+.tab { background:none; border:none; color:var(--dim); padding:6px 10px; font:inherit;
+       font-size:14px; cursor:pointer; border-bottom:2px solid transparent; }
+.tab:hover { color:var(--acc2); }
+.tab.active { color:var(--fg); border-bottom-color:var(--acc); }
+#scanstat { font-size:12px; color:var(--dim); margin-left:12px; }
+#rescan, #fullscreen { background:none; border:none; color:var(--dim);
+          font-size:16px; cursor:pointer; padding:2px 6px; }
+#rescan:hover, #fullscreen:hover { color:var(--acc); }
+#quality { margin-left:auto; font-size:12px; color:var(--bg); background:var(--acc);
+           border-radius:4px; padding:2px 8px; font-weight:600; visibility:hidden;
+           max-width:42vw; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#quality.bp { background:#3fa34d; color:#0d1a0f; }
+#quality.warnq { background:#e0a526; color:#1d1505; }
+#outsel { display:flex; border:1px solid var(--line); border-radius:6px; overflow:hidden; }
+.outb { background:none; border:none; border-radius:0; color:var(--dim); padding:4px 10px;
+        font-size:12px; }
+.outb.on { background:var(--acc); color:#fff; font-weight:600; }
+.outb.gone { text-decoration:line-through; }
+#desk, #rb, #off { font-size:12px; padding:4px 10px; display:none; }
+main { flex:1; display:flex; min-height:0; }
+#browser { flex:3; overflow-y:auto; padding:10px 14px; }
+#sidebar { flex:2; display:flex; flex-direction:column; min-height:0;
+           border-left:1px solid var(--line); background:var(--panel); }
+#npbig { padding:14px 14px 12px; border-bottom:1px solid var(--line); }
+#bigart { width:100%; aspect-ratio:1/1; object-fit:cover; border-radius:10px;
+          background:var(--panel2); display:block; }
+#npbigT { font-size:16px; font-weight:700; margin-top:10px; overflow:hidden;
+          text-overflow:ellipsis; white-space:nowrap; }
+#npbigA { color:var(--dim); font-size:13px; overflow:hidden; text-overflow:ellipsis;
+          white-space:nowrap; }
+#queuewrap { flex:1; overflow-y:auto; padding:10px 14px; }
+#albhead { display:flex; align-items:center; gap:12px; margin:4px 0 12px; }
+#albhead a { color:var(--acc2); cursor:pointer; font-size:13px; text-decoration:none; }
+#albhead a:hover { text-decoration:underline; }
+#albhead h2 { margin:0; font-size:15px; text-transform:none; letter-spacing:0;
+              color:var(--fg); }
+#albgrid { display:grid; grid-template-columns:repeat(auto-fill, minmax(150px, 1fr));
+           gap:16px 14px; }
+.card { cursor:pointer; min-width:0; }
+.cov { position:relative; width:100%; aspect-ratio:1/1; border-radius:8px;
+       background:var(--panel2); overflow:hidden; }
+.cov::after { content:"\266B"; position:absolute; inset:0; display:flex;
+              align-items:center; justify-content:center; font-size:36px;
+              color:var(--line); }
+.cov img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover;
+           z-index:1; }
+.card:hover .cov { outline:2px solid var(--acc); }
+.card .t { font-size:13px; font-weight:600; margin-top:7px; white-space:nowrap;
+           overflow:hidden; text-overflow:ellipsis; }
+.card .a { font-size:12px; color:var(--dim); white-space:nowrap; overflow:hidden;
+           text-overflow:ellipsis; }
+h2 { font-size:12px; text-transform:uppercase; letter-spacing:1px; color:var(--dim);
+     margin:6px 0 8px; }
+#crumbs { font-size:13px; margin-bottom:10px; color:var(--dim); word-break:break-all; }
+#crumbs a { color:var(--acc2); text-decoration:none; cursor:pointer; }
+#crumbs a:hover { text-decoration:underline; }
+.row { display:flex; align-items:center; gap:8px; padding:6px 8px; border-radius:6px;
+       cursor:pointer; user-select:none; }
+.row:hover { background:var(--panel2); }
+.row .ico { width:18px; text-align:center; color:var(--acc); flex-shrink:0; }
+.row .nm { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.row .sub { color:var(--dim); font-size:12px; flex-shrink:0; }
+.row input { accent-color:var(--acc); width:15px; height:15px; flex-shrink:0; }
+.row.current { background:var(--panel2); box-shadow:inset 3px 0 0 var(--acc); }
+.row.current .nm { color:var(--acc2); }
+#actions { display:flex; gap:8px; margin:10px 0; flex-wrap:wrap; }
+button { background:var(--panel2); color:var(--fg); border:1px solid var(--line);
+         border-radius:6px; padding:6px 12px; font:inherit; font-size:13px; cursor:pointer; }
+button:hover { border-color:var(--acc); }
+button.pri { background:var(--acc); border-color:var(--acc); color:#fff; font-weight:600; }
+button.pri:hover { background:var(--acc2); }
+button:disabled { opacity:.4; cursor:default; }
+#transport { border-top:1px solid var(--line); background:var(--panel);
+             padding:10px 16px; display:flex; align-items:center; gap:14px; }
+#art { width:56px; height:56px; border-radius:6px; background:var(--panel2);
+       object-fit:cover; flex-shrink:0; cursor:pointer; }
+#np { min-width:0; width:220px; flex-shrink:0; }
+#np .t { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#np .a { color:var(--dim); font-size:13px; overflow:hidden; text-overflow:ellipsis;
+         white-space:nowrap; }
+#btns { display:flex; gap:6px; }
+#btns button { font-size:16px; width:42px; padding:6px 0; }
+#seekwrap { flex:1; display:flex; align-items:center; gap:8px; min-width:120px; }
+#seekwrap span { font-size:12px; color:var(--dim); font-variant-numeric:tabular-nums; }
+input[type=range] { accent-color:var(--acc); width:100%; }
+#volwrap { display:flex; align-items:center; gap:6px; width:130px; flex-shrink:0; }
+#volwrap span { font-size:14px; }
+.empty { color:var(--dim); font-size:13px; padding:8px; }
+#toast { position:fixed; right:16px; bottom:88px; background:var(--panel2);
+         border:1px solid var(--acc); border-radius:8px; padding:10px 14px;
+         font-size:13px; max-width:340px; display:none; z-index:9; }
+@media (max-width:800px) {
+  main { flex-direction:column; }
+  #sidebar { border-left:none; border-top:1px solid var(--line); max-height:45%; }
+  #npbig { display:flex; gap:12px; align-items:center; }
+  #bigart { width:72px; }
+  #np { width:130px; } #volwrap { display:none; }
+  #tabs { margin-left:8px; } #scanstat { display:none; }
+}
+@media (max-width:600px) {
+  /* phones: the header and the transport bar wrap instead of running off the screen, so
+     the quality badge, the output switch, Desktop, Restart, Shut down and the seek bar stay in view */
+  header { flex-wrap:wrap; row-gap:8px; padding:8px 12px; }
+  header h1 { white-space:nowrap; }
+  #tabs { margin-left:4px; } .tab { padding:6px 8px; }
+  #quality { margin-left:0; max-width:none; flex:0 1 auto; }
+  #outsel { margin-left:auto; min-width:0; }
+  .outb { max-width:34vw; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #transport { flex-wrap:wrap; row-gap:6px; padding:8px 12px; gap:10px; }
+  #np { flex:1; width:auto; }
+  #seekwrap { flex-basis:100%; order:5; }
+}
+</style></head><body>
+<header><h1><b>Pure</b> Audio</h1>
+  <nav id="tabs">
+    <button class="tab active" data-v="folders">Folders</button>
+    <button class="tab" data-v="albums">Albums</button>
+    <button class="tab" data-v="artists">Artists</button>
+  </nav>
+  <span id="scanstat"></span>
+  <button id="rescan" title="Rescan library">&#8635;</button>
+  <button id="fullscreen" title="Fullscreen">&#x26F6;</button>
+  <span id="quality"></span>
+  <div id="outsel" title="Output"></div>
+  <button id="desk" title="Leave Pure Audio and start the desktop">Desktop</button>
+  <button id="rb" title="Restart the board to the desktop">Restart</button>
+  <button id="off" title="Shut the board down">Shut down</button></header>
+<main>
+  <div id="browser">
+    <div id="view-folders">
+      <div id="crumbs"></div>
+      <div id="actions">
+        <button class="pri" id="playFolder">&#9654; Play folder</button>
+        <button id="playSel" disabled>&#9654; Play selected</button>
+        <button id="selAll">Select all</button>
+        <button id="selNone">Clear</button>
+      </div>
+      <div id="list"></div>
+    </div>
+    <div id="view-albums" style="display:none">
+      <div id="albhead"></div>
+      <div id="albgrid"></div>
+    </div>
+    <div id="view-artists" style="display:none">
+      <h2>Artists</h2>
+      <div id="artlist"></div>
+    </div>
+  </div>
+  <div id="sidebar">
+    <div id="npbig">
+      <img id="bigart" alt="">
+      <div style="min-width:0"><div id="npbigT">&mdash;</div><div id="npbigA"></div></div>
+    </div>
+    <div id="queuewrap"><h2>Queue</h2><div id="queue" class="empty">nothing queued</div></div>
+  </div>
+</main>
+<div id="transport">
+  <img id="art" alt="">
+  <div id="np"><div class="t" id="npT">&mdash;</div><div class="a" id="npA"></div></div>
+  <div id="btns">
+    <button id="prev">&#9198;</button>
+    <button id="playpause">&#9654;</button>
+    <button id="next">&#9197;</button>
+  </div>
+  <div id="seekwrap">
+    <span id="tcur">0:00</span>
+    <input type="range" id="seek" min="0" max="1000" value="0">
+    <span id="ttot">0:00</span>
+  </div>
+  <div id="volwrap"><span>&#128266;</span><input type="range" id="vol" min="0" max="100"></div>
+</div>
+<div id="toast"></div>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let cwd = "", files = [], sel = new Set(), st = null, seeking = false, volHold = 0;
+let view = "folders", lib = null, libTimer = 0, artistFilter = null;
+let curCards = [], curArtists = [], bigPath = null;
+const prettyC = s => {
+  const m = s.match(/^smb-share:server=([^,]+),share=(.+)$/);
+  return m ? decodeURIComponent(m[2]) + " (" + m[1] + ")" : s;
+};
+
+const fmt = s => { s = Math.max(0, Math.round(s)); const m = Math.floor(s/60);
+                   return m + ":" + String(s%60).padStart(2,"0"); };
+const esc = s => s.replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const api = (p, opt) => fetch(p, opt).then(r => r.json());
+const post = (p, body) => api(p, {method:"POST", headers:{"Content-Type":"application/json"},
+                                  body:JSON.stringify(body)});
+let toastT = 0;
+function toast(msg) {
+  const t = $("toast");
+  t.textContent = msg; t.style.display = "block";
+  clearTimeout(toastT); toastT = setTimeout(() => t.style.display = "none", 5000);
+}
+const control = (cmd, val) => post("/api/control", {cmd, val})
+  .then(d => { if (d.error) toast(d.error); poll(); });
+
+function crumbs() {
+  const parts = cwd ? cwd.split("/") : [];
+  let html = '<a data-p="">library</a>', acc = "";
+  for (const p of parts) { acc = acc ? acc + "/" + p : p;
+    html += ' / <a data-p="' + esc(acc) + '">' + esc(prettyC(p)) + "</a>"; }
+  $("crumbs").innerHTML = html;
+  $("crumbs").querySelectorAll("a").forEach(a =>
+    a.onclick = () => browse(a.dataset.p));
+}
+
+function setView(v) {
+  view = v;
+  document.querySelectorAll(".tab").forEach(b =>
+    b.classList.toggle("active", b.dataset.v === v));
+  ["folders", "albums", "artists"].forEach(x =>
+    $("view-" + x).style.display = x === v ? "" : "none");
+  if (v !== "folders") loadLibrary();
+}
+document.querySelectorAll(".tab").forEach(b => b.onclick = () => {
+  if (b.dataset.v === "albums") artistFilter = null;
+  setView(b.dataset.v);
+});
+$("rescan").onclick = () =>
+  post("/api/rescan", {force: true}).then(() => { toast("rescanning library…"); loadLibrary(); });
+$("fullscreen").onclick = () =>
+  document.fullscreenElement ? document.exitFullscreen()
+                             : document.documentElement.requestFullscreen();
+
+function loadLibrary() {
+  api("/api/library").then(d => {
+    lib = d;
+    $("scanstat").textContent =
+      (d.scanning ? "scanning… " : "") + d.count + " albums";
+    if (view === "albums") renderAlbums();
+    if (view === "artists") renderArtists();
+    clearTimeout(libTimer);
+    if (d.scanning) libTimer = setTimeout(loadLibrary, 4000);
+  }).catch(() => {});
+}
+
+// --- Library scoping: Albums/Artists reflect the folder you're browsing (cwd). ---
+// cwd and each album's a.dir are both ROOT-relative, so a prefix match is exact.
+const inCwd = a => !cwd || a.dir === cwd || a.dir.startsWith(cwd + "/");
+function scopeNote() {
+  if (!cwd) return "";
+  const name = prettyC(cwd.split("/").pop());
+  return '<div style="padding:7px 11px;margin-bottom:10px;background:#241a12;' +
+    'border-left:3px solid #e85020;border-radius:5px;font-size:13px;color:#cbb8a6">' +
+    'Showing <b style="color:#fff">' + esc(name) + '</b> only &middot; ' +
+    '<a id="scopeall" style="color:#e85020;cursor:pointer">show whole library</a></div>';
+}
+function wireScopeClear() {
+  const el = document.getElementById("scopeall");
+  if (el) el.onclick = () => { cwd = ""; crumbs();
+    (view === "artists" ? renderArtists : renderAlbums)(); };
+}
+function renderAlbums() {
+  const base = lib.albums.filter(inCwd);
+  const list = artistFilter ? base.filter(a => a.artist === artistFilter) : base;
+  curCards = list;
+  $("albhead").innerHTML = scopeNote() + (artistFilter
+    ? '<a id="allalb">&larr; All albums</a><h2>' + esc(artistFilter) + "</h2>" : "");
+  wireScopeClear();
+  if (artistFilter)
+    $("allalb").onclick = () => { artistFilter = null; renderAlbums(); };
+  $("albgrid").innerHTML = list.map((a, i) =>
+    '<div class="card" data-i="' + i + '"><div class="cov">' +
+    '<img loading="lazy" src="/api/thumb?dir=' + encodeURIComponent(a.dir) +
+    '" onerror="this.remove()"></div><div class="t">' + esc(a.album) +
+    '</div><div class="a">' + esc(a.artist) + "</div></div>").join("") ||
+    '<div class="empty">' + (lib.scanning ? "scanning library…" : "no albums found") + "</div>";
+  $("albgrid").querySelectorAll(".card").forEach(el => el.onclick = () => {
+    setView("folders"); browse(curCards[+el.dataset.i].dir);
+  });
+}
+
+function renderArtists() {
+  const m = new Map();
+  for (const a of lib.albums.filter(inCwd)) m.set(a.artist, (m.get(a.artist) || 0) + 1);
+  curArtists = [...m.entries()].sort((x, y) =>
+    x[0].toLowerCase().localeCompare(y[0].toLowerCase()));
+  $("artlist").innerHTML = scopeNote() + (curArtists.map(([n, c], i) =>
+    '<div class="row" data-i="' + i + '"><span class="ico">&#9834;</span>' +
+    '<span class="nm">' + esc(n) + '</span><span class="sub">' + c +
+    " album" + (c > 1 ? "s" : "") + "</span></div>").join("") ||
+    '<div class="empty">' + (lib.scanning ? "scanning library…" : "no artists found") + "</div>");
+  wireScopeClear();
+  $("artlist").querySelectorAll(".row").forEach(el => el.onclick = () => {
+    artistFilter = curArtists[+el.dataset.i][0]; setView("albums");
+  });
+}
+
+function browse(path) {
+  api("/api/browse?path=" + encodeURIComponent(path)).then(d => {
+    if (d.error) return;
+    cwd = d.path; files = d.files; sel.clear(); crumbs();
+    let html = "";
+    for (const dir of d.dirs)
+      html += '<div class="row dir" data-p="' + esc(dir.path) + '">' +
+              '<span class="ico">&#128193;</span><span class="nm">' + esc(dir.name) + "</span></div>";
+    d.files.forEach((f, i) => {
+      const q = f.bits && f.rate ? f.bits + "/" + (f.rate/1000) : "";
+      html += '<div class="row trk" data-i="' + i + '"><input type="checkbox" data-i="' + i + '">' +
+              '<span class="ico">&#9835;</span><span class="nm">' +
+              esc(f.title || f.name) + '</span><span class="sub">' +
+              (q ? q + " &middot; " : "") + (f.duration ? fmt(f.duration) : "") + "</span></div>";
+    });
+    $("list").innerHTML = html || '<div class="empty">empty folder</div>';
+    $("list").querySelectorAll(".dir").forEach(el => el.onclick = () => browse(el.dataset.p));
+    $("list").querySelectorAll(".trk").forEach(el => el.onclick = e => {
+      if (e.target.type === "checkbox") {
+        e.target.checked ? sel.add(+e.target.dataset.i) : sel.delete(+e.target.dataset.i);
+        $("playSel").disabled = !sel.size;
+      } else playQueue(files.map(f => f.path), +el.dataset.i);
+    });
+    $("playFolder").disabled = !d.files.length;
+    $("playSel").disabled = true;
+  });
+}
+
+function playQueue(tracks, index) {
+  if (!tracks.length) return;
+  post("/api/queue", {tracks, index}).then(d => { if (d.error) toast(d.error); poll(); });
+}
+
+$("playFolder").onclick = () => playQueue(files.map(f => f.path), 0);
+$("playSel").onclick = () => playQueue([...sel].sort((a,b) => a-b).map(i => files[i].path), 0);
+$("selAll").onclick = () => { files.forEach((f,i) => sel.add(i));
+  $("list").querySelectorAll("input").forEach(c => c.checked = true);
+  $("playSel").disabled = !sel.size; };
+$("selNone").onclick = () => { sel.clear();
+  $("list").querySelectorAll("input").forEach(c => c.checked = false);
+  $("playSel").disabled = true; };
+$("prev").onclick = () => control("prev");
+$("next").onclick = () => control("next");
+$("playpause").onclick = () =>
+  control(st && st.status === "play" ? "pause" : "resume");
+$("seek").oninput = () => { seeking = true;
+  $("tcur").textContent = fmt($("seek").value/1000 * (st ? st.totlen/1000 : 0)); };
+$("seek").onchange = () => { seeking = false;
+  if (st && st.totlen) control("seek", Math.round($("seek").value/1000 * st.totlen/1000)); };
+$("vol").oninput = () => { volHold = Date.now(); };
+$("vol").onchange = () => { volHold = Date.now(); control("vol", +$("vol").value); };
+
+function renderQueue(q, cur) {
+  if (!q.length) { $("queue").innerHTML = ""; $("queue").className = "empty";
+                   $("queue").textContent = "nothing queued"; return; }
+  $("queue").className = "";
+  $("queue").innerHTML = q.map((t, i) =>
+    '<div class="row' + (i === cur ? " current" : "") + '" data-i="' + i + '">' +
+    '<span class="ico">' + (i === cur ? "&#9654;" : (i+1)) + '</span><span class="nm">' +
+    esc(t.title) + '</span><span class="sub">' + (t.duration ? fmt(t.duration) : "") +
+    "</span></div>").join("");
+  $("queue").querySelectorAll(".row").forEach(el =>
+    el.onclick = () => control("jump", +el.dataset.i));
+}
+
+let lastWarn = "", outKey = "";
+function renderOutputs(d) {
+  const key = JSON.stringify([d.outputs, d.output]);
+  if (key === outKey) return;
+  outKey = key;
+  $("outsel").innerHTML = (d.outputs || []).map(o =>
+    '<button class="outb' + (o.id === d.output ? " on" : "") +
+    (o.present === false ? " gone" : "") + '" data-o="' + o.id + '" title="' +
+    (o.present === false ? "not connected" : "play here") + '">' + esc(o.name) + "</button>").join("");
+  $("outsel").querySelectorAll(".outb").forEach(b => b.onclick = () =>
+    post("/api/output", {out: b.dataset.o}).then(r => { if (r.error) toast(r.error); outKey = ""; poll(); }));
+}
+$("desk").onclick = () => {
+  if (confirm("Leave Pure Audio and start the desktop?"))
+    post("/api/mode", {cmd: "desktop"}).then(r => toast(r.error || "starting the desktop…"));
+};
+$("rb").onclick = () => {
+  if (confirm("Restart the board? The music stops, and the desktop comes back in about a minute."))
+    post("/api/mode", {cmd: "reboot"}).then(r =>
+      toast(r.error || "restarting: the desktop comes back in about a minute"));
+};
+$("off").onclick = () => {
+  if (confirm("Shut the board down? The music stops. To start it again, switch its power off and on."))
+    post("/api/mode", {cmd: "poweroff"}).then(r =>
+      toast(r.error || "shutting down: wait 30 seconds before you switch the power off"));
+};
+function quality(d) {
+  const q = $("quality"), fmtq = (d.bitDepth ? d.bitDepth + "/" : "") +
+    (d.sampleRate ? (d.sampleRate/1000) : "");
+  q.classList.remove("bp", "warnq");
+  if (d.output === "local" && d.bitperfect === true) {
+    q.classList.add("bp");
+    q.textContent = "BIT-PERFECT " + fmtq + (d.fromRam ? " · RAM" : "");
+    q.title = "The DAC is running at the file's own rate and format: " +
+              (d.device ? d.device.format + " " + d.device.rate + " Hz" : "");
+  } else if (d.output === "local" && d.bitperfect === false) {
+    q.classList.add("warnq");
+    q.textContent = "⚠ " + d.bpnote;
+    q.title = d.bpnote;
+  } else if (d.sampleRate) {
+    q.textContent = (d.bitDepth ? d.bitDepth + " bit / " : "") + (d.sampleRate/1000) + " kHz";
+    q.title = "";
+  } else { q.style.visibility = "hidden"; return; }
+  q.style.visibility = "visible";
+}
+
+function poll() {
+  api("/api/status").then(d => {
+    if (d.error) return;
+    st = d;
+    renderOutputs(d);
+    $("desk").style.display = d.pamode ? "inline-block" : "none";
+    $("rb").style.display = d.pamode ? "inline-block" : "none";
+    $("off").style.display = d.pamode ? "inline-block" : "none";
+    $("volwrap").style.visibility = d.output === "local" ? "hidden" : "visible";
+    if (d.warn && d.warn !== lastWarn) toast(d.warn);
+    lastWarn = d.warn || "";
+    $("playpause").innerHTML = d.status === "play" ? "&#9208;" : "&#9654;";
+    $("npT").textContent = d.title || "—";
+    $("npA").textContent = [d.artist, d.album].filter(Boolean).join(" — ");
+    quality(d);
+    if (!seeking) {
+      $("seek").value = d.totlen ? Math.round(d.curpos/d.totlen*1000) : 0;
+      $("tcur").textContent = fmt(d.curpos/1000);
+      $("ttot").textContent = fmt(d.totlen/1000);
+    }
+    if (Date.now() - volHold > 3000) $("vol").value = d.vol;
+    const cur = d.qindex;
+    renderQueue(d.queue, cur);
+    const t = cur >= 0 && d.queue[cur];
+    const p = t ? t.path : null;
+    if (p !== bigPath) {
+      bigPath = p;
+      const u = p ? "/api/art?path=" + encodeURIComponent(p) : "";
+      $("art").src = u; $("bigart").src = u;
+      $("art").style.visibility = $("bigart").style.visibility = p ? "visible" : "hidden";
+    }
+    $("npbigT").textContent = d.title || "—";
+    $("npbigA").textContent = [d.artist, d.album].filter(Boolean).join(" — ");
+  }).catch(() => {});
+}
+$("art").onerror = () => { $("art").style.visibility = "hidden"; };
+$("bigart").onerror = () => { $("bigart").style.visibility = "hidden"; };
+$("art").onclick = () => location.href = "/now";   // big now-playing view
+
+browse("");
+poll();
+setInterval(poll, 2000);
+</script>
+</body></html>
+"""
+
+NOW = r"""<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>now playing &mdash; Pure Audio</title>
+<style>
+:root { --fg:#e8e2da; --dim:#9a917f; --acc:#e85020; }
+* { box-sizing:border-box; margin:0; }
+html,body { height:100%; }
+body { background:#0d0c0b; color:var(--fg); font:15px/1.4 system-ui,sans-serif;
+       overflow:hidden; }
+#bg { position:fixed; left:-8%; top:-8%; width:116%; height:116%; object-fit:cover;
+      filter:blur(70px) brightness(.28) saturate(1.35); }
+#wrap { position:relative; height:100%; display:flex; flex-direction:column;
+        align-items:center; justify-content:center; gap:2.4vh; padding:4vh;
+        text-align:center; }
+#artbox { width:min(64vh,86vw); aspect-ratio:1/1; position:relative; }
+#noart { position:absolute; inset:0; display:flex; align-items:center;
+         justify-content:center; font-size:18vh; color:#2c2721; background:#171412;
+         border-radius:14px; }
+#art { position:relative; z-index:1; width:100%; height:100%; object-fit:cover;
+       border-radius:14px; box-shadow:0 30px 90px rgba(0,0,0,.75); }
+#t { font-size:min(4.4vh,40px); font-weight:700; max-width:92vw;
+     overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#a { font-size:min(2.9vh,24px); color:var(--dim); max-width:92vw;
+     overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#q { color:var(--acc); font:600 min(2vh,16px) ui-monospace,monospace;
+     letter-spacing:.6px; min-height:1.2em; }
+#seek { width:min(64vh,86vw); display:flex; align-items:center; gap:10px;
+        font-size:min(1.9vh,14px); color:var(--dim);
+        font-variant-numeric:tabular-nums; }
+#rail { flex:1; height:4px; background:#2a251f; border-radius:2px; overflow:hidden; }
+#bar { height:100%; width:0; background:var(--acc); }
+#btns { display:flex; gap:3vh; }
+#btns button { background:none; border:none; color:var(--fg);
+               font-size:min(4.4vh,36px); cursor:pointer; line-height:1;
+               padding:6px 10px; }
+#btns button:hover { color:var(--acc); }
+#pos2 { color:var(--dim); font-size:min(1.9vh,14px); }
+#lib { position:fixed; top:14px; left:16px; z-index:2; color:var(--dim);
+       text-decoration:none; font-size:min(2.2vh,16px); }
+#lib:hover { color:var(--acc); }
+</style></head><body>
+<img id="bg" alt="">
+<a id="lib" href="/">&#9776; library</a>
+<div id="wrap">
+  <div id="artbox"><div id="noart">&#9835;</div><img id="art" alt=""></div>
+  <div id="t">&mdash;</div>
+  <div id="a"></div>
+  <div id="q"></div>
+  <div id="seek"><span id="tcur">0:00</span><div id="rail"><div id="bar"></div></div>
+    <span id="ttot">0:00</span></div>
+  <div id="btns">
+    <button id="prev">&#9198;</button>
+    <button id="playpause">&#9654;</button>
+    <button id="next">&#9197;</button>
+  </div>
+  <div id="pos2"></div>
+</div>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let st = null, curPath = null;
+const fmt = s => { s = Math.max(0, Math.round(s)); const m = Math.floor(s/60);
+                   return m + ":" + String(s%60).padStart(2,"0"); };
+const post = (p, body) => fetch(p, {method:"POST",
+  headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)})
+  .then(r => r.json()).then(() => poll());
+$("prev").onclick = () => post("/api/control", {cmd:"prev"});
+$("next").onclick = () => post("/api/control", {cmd:"next"});
+$("playpause").onclick = () =>
+  post("/api/control", {cmd: st && st.status === "play" ? "pause" : "resume"});
+$("art").onerror = () => { $("art").style.display = "none"; };
+function poll() {
+  fetch("/api/status").then(r => r.json()).then(d => {
+    if (d.error) return;
+    st = d;
+    $("playpause").innerHTML = d.status === "play" ? "&#9208;" : "&#9654;";
+    const i = d.qindex, t = i >= 0 && d.queue[i] ? d.queue[i] : null;
+    $("t").textContent = d.title || (t && t.title) || "—";
+    $("a").textContent = [d.artist, d.album].filter(Boolean).join(" — ");
+    const q = [];
+    if (t) q.push(t.path.split(".").pop().toUpperCase());
+    if (d.bitDepth) q.push(d.bitDepth + "-bit");
+    if (d.sampleRate) q.push((d.sampleRate/1000) + " kHz");
+    if (d.bitRate) q.push(d.bitRate + " kbps");
+    if (d.output === "local") {
+      if (d.dac) q.push(d.dac);
+      if (d.bitperfect === true) q.push("BIT-PERFECT" + (d.fromRam ? " from RAM" : ""));
+      else if (d.bitperfect === false) q.push("⚠ " + d.bpnote);
+    }
+    $("q").textContent = q.join("  ·  ");
+    $("bar").style.width = d.totlen ? (100*d.curpos/d.totlen) + "%" : "0";
+    $("tcur").textContent = fmt(d.curpos/1000);
+    $("ttot").textContent = fmt(d.totlen/1000);
+    $("pos2").textContent = t ? "track " + (i+1) + " of " + d.queue.length : "";
+    const p = t ? t.path : null;
+    if (p !== curPath) {
+      curPath = p;
+      const url = p ? "/api/art?path=" + encodeURIComponent(p) : "";
+      $("art").style.display = p ? "" : "none";
+      if (p) { $("art").src = url; $("bg").src = url; }
+      else $("bg").removeAttribute("src");
+    }
+  }).catch(() => {});
+}
+poll();
+setInterval(poll, 2000);
+</script>
+</body></html>
+"""
+
+# ---------------------------------------------------------------- entry point
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(add_help=False)
+    ap.add_argument("file", nargs="?")
+    ap.add_argument("--web", action="store_true")
+    ap.add_argument("--serve")           # internal: one-shot file server
+    ap.add_argument("--status", action="store_true")
+    ap.add_argument("--stop", action="store_true")
+    ap.add_argument("--root", type=clean_setting)       # ${PA_ROOT} may carry a "# comment"
+    ap.add_argument("--wiim", type=clean_setting)
+    ap.add_argument("--port", type=lambda v: int(clean_setting(v)))
+    ap.add_argument("--output", choices=("wiim", "local"))
+    ap.add_argument("--dac", type=clean_setting)
+    ap.add_argument("--stage", type=clean_setting)
+    ap.add_argument("--stage-mb", type=int)
+    ap.add_argument("-h", "--help", action="store_true")
+    args = ap.parse_args()
+    if args.wiim: WIIM = args.wiim
+    if args.port: PORT = args.port
+    if args.output: OUTPUT = args.output
+    if args.dac: DAC = args.dac
+    if args.stage: STAGE = args.stage
+    if args.stage_mb: STAGE_MB = args.stage_mb
+    if not WIIM and (args.status or args.stop or args.file):
+        WIIM = find_wiim()
+        if not WIIM:
+            sys.exit("no WiiM found on the network: use --wiim IP or set WIIM_IP")
+    signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))   # run the cleanup (mpv quit)
+
+    if args.help or not (args.web or args.serve or args.status or args.stop or args.file):
+        print(__doc__)
+    elif args.serve:
+        run_serve_dir(args.serve)
+    elif args.status:
+        status()
+    elif args.stop:
+        try: api("setPlayerCmd:stop")
+        except OSError: pass
+        print("server killed" if kill_server() else "no server running")
+    elif args.web:
+        run_web(args.root or default_root())
+    else:
+        run_push(args.file)

@@ -1,0 +1,9 @@
+[Unit]
+Description=Switch to Pure Audio (stops the desktop)
+
+[Service]
+Type=oneshot
+# start, not isolate: pure-audio.target's Conflicts= stops only the desktop.
+# isolate also stopped bluetoothd, accounts-daemon and udisks2, and re-ran every
+# inactive early-boot oneshot (fake-hwclock-load rolled the clock back, Debian #1093227)
+ExecStart=/bin/systemctl --no-block start pure-audio.target

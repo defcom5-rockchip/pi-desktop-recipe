@@ -1,0 +1,8 @@
+[Unit]
+Description=Restart the board to the desktop (the Restart button on the Pure Audio phone page)
+
+[Service]
+Type=oneshot
+# When the board starts in Pure Audio at power-on, leave a note so this one restart comes back to the desktop
+ExecStart=/usr/local/lib/pure-audio/tune desktop-once
+ExecStart=/bin/systemctl --no-block reboot

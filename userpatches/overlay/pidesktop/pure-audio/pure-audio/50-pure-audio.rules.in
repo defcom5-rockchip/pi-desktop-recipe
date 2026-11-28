@@ -1,0 +1,14 @@
+// Pure Audio: let @USER@ switch into and out of Pure Audio without a password
+// (from the desktop menu, and from the phone page while the desktop is down).
+// Only these four units (in, out, and restart or shut down from the phone page), only "start".
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.systemd1.manage-units" &&
+        action.lookup("verb") == "start" &&
+        (action.lookup("unit") == "pure-audio-enter.service" ||
+         action.lookup("unit") == "pure-audio-exit.service" ||
+         action.lookup("unit") == "pure-audio-reboot.service" ||
+         action.lookup("unit") == "pure-audio-poweroff.service") &&
+        subject.user == "@USER@") {
+        return polkit.Result.YES;
+    }
+});
