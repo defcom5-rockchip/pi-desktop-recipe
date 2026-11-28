@@ -380,7 +380,14 @@ rm -f /etc/apt/preferences.d/armbian-desktops /etc/apt/preferences.d/pidesktop-b
 # /usr/share/pi-desktop/apt, installed here. Its header explains the record order.
 install -Dm0644 -o root -g root "$OV"/usr/share/pi-desktop/apt/00-pidesktop-browsers /usr/share/pi-desktop/apt/00-pidesktop-browsers
 install -m0644 -o root -g root /usr/share/pi-desktop/apt/00-pidesktop-browsers /etc/apt/preferences.d/00-pidesktop-browsers
+# Armbian's "agentic desktop" (Hyprland shell + AI-agent panel, armbian/external #29) and the coding-agent CLIs it publishes for
+# every release (claude-code, codex, grok-cli; #30) never come from apt.armbian.com (the maintainer, 2026-11-28: "make sure we
+# dont get that in our image"). The file's header says why there is no vendor record for claude-code.
+install -Dm0644 -o root -g root "$OV"/usr/share/pi-desktop/apt/01-pidesktop-no-agentic-desktop /usr/share/pi-desktop/apt/01-pidesktop-no-agentic-desktop
+install -m0644 -o root -g root /usr/share/pi-desktop/apt/01-pidesktop-no-agentic-desktop /etc/apt/preferences.d/01-pidesktop-no-agentic-desktop
 apt-get update -qq
+_ag=$(apt-cache policy claude-code codex grok-cli armbian-hyprland-shell 2>/dev/null | awk '/^[a-z]/{p=$1} /Candidate:/ && $2 != "(none)" {print p $2}')
+[[ -z $_ag ]] && log "apt: Armbian's agentic desktop and agent CLIs blocked (no candidates)" || warn "apt: agent packages still have candidates: $_ag"
 if [[ $PDDE == kde ]]; then
 	# KDE edition (the maintainer, 2026-10-29: "browsers can be user install launchers"): Chromium installs on first click like
 	# Firefox (pidesktop-get chromium: about 130 MB download, 380 MB installed). The KDE desktop list brings Armbian's
@@ -1094,6 +1101,16 @@ for k in rkwifi brcm arm/mali rtl_nic mediatek ath11k intel updates LICENSES; do
 	[ -e "/usr/lib/firmware/$k" ] || { warn "CRITICAL: RK3588 only: /usr/lib/firmware/$k is gone — refusing to finish this image"; exit 1; }
 done
 log "RK3588 only: firmware $((FWB / 1048576)) -> $(( $(du -sb /usr/lib/firmware | cut -f1) / 1048576 )) MiB, second device-tree copy ($((DTC / 1048576)) MiB) removed; dpkg path-exclude: /etc/dpkg/dpkg.cfg.d/90-pidesktop-rk3588-only"
+
+# ---------------------------------------------------------------- no agentic desktop in the image (see the apt pin 01-pidesktop-no-agentic-desktop)
+_agi=$(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' claude-code codex grok-cli 'armbian-hyprland-shell*' 'omarchy-*' 2>/dev/null | awk '$1 ~ /^.i/ {print $2}' | tr '\n' ' ')
+if [[ -n $_agi ]]; then
+	warn "agentic desktop / agent CLIs were installed by the build: $_agi- purging them"
+	apt-get purge -y -qq $_agi >/dev/null 2>&1 || true
+	_agi=$(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' claude-code codex grok-cli 'armbian-hyprland-shell*' 'omarchy-*' 2>/dev/null | awk '$1 ~ /^.i/ {print $2}' | tr '\n' ' ')
+fi
+[[ -z $_agi ]] && log "no agentic desktop: none of claude-code, codex, grok-cli, armbian-hyprland-shell, omarchy-* installed" \
+	|| warn "CRITICAL: still installed after the purge: $_agi"
 
 # ---------------------------------------------------------------- final guard: a desktop image must still contain its desktop
 # (The first version of this guard sat after the script's exit 0 and never ran; bake #4 of 2026-10-03 shipped without
