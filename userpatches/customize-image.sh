@@ -751,6 +751,28 @@ if [[ -f $_fl ]] && ! grep -q pidesktop-wifi-radio "$_fl"; then
 ' "$_fl"
 fi
 grep -q pidesktop-wifi-radio "$_fl" 2>/dev/null && bash -n "$_fl" && log "first login: Wi-Fi radio off when wired and no Wi-Fi network set up" || warn "first login: Wi-Fi radio step NOT inserted (armbian-firstlogin changed?)"
+# Armbian's first login looks the time zone up from the public IP (ipinfo.io, then ipwhois.app). On 2026-11-28 ipwhois.app answered
+# {"success":false,"message":"Rate limit exceeded"}: jq made that "null", the time zone was set to "null", the locale came out empty,
+# every line of /etc/locale.gen was enabled and ~500 locales were generated for many minutes. The first login looked hung, a restart
+# cut it off, and the desktop was never switched on. Armbian's code was the same in 6.5; the service changed. The guard: without a real
+# time zone and country code, keep the image's en_US.UTF-8 and ask for the time zone (tzselect). Tested in a sandbox against the
+# function from the 7.0 image: refused, empty and good answers.
+if [[ -f $_fl ]] && ! grep -q pidesktop-tz-guard "$_fl"; then
+	cat > /tmp/pidesktop-tz-guard <<'GUARD'
+	# pidesktop-tz-guard: Plaid Pi — a refused lookup (ipwhois.app answers {"success":false,"message":"Rate limit exceeded"},
+	# which jq turns into "null") set the time zone to "null" and an empty locale, which enabled every line of /etc/locale.gen
+	# and generated ~500 locales for many minutes (2026-11-28). Without a real answer: keep the image's locale, ask for the time zone.
+	if [[ ! "${TZDATA}" =~ ^[A-Za-z]+(/[A-Za-z0-9_+-]+)+$ || ! "${CCODE}" =~ ^[A-Z]{2}$ ]]; then
+		TZDATA=""; CCODE=""; SET_LANG_BASED_ON_LOCATION="${SET_LANG_BASED_ON_LOCATION:-n}"; PRESET_LOCALE="${PRESET_LOCALE:-en_US.UTF-8}"
+		echo -e "\nYour location could not be looked up: the language stays English (US), and you choose your time zone next."
+	fi
+GUARD
+	awk -v g=/tmp/pidesktop-tz-guard '{print} /^\tCCODE=\$\(echo "\$\{RES\}" \| cut -d"," -f3 \| xargs\)$/ {while ((getline l < g) > 0) print l; n++} END {exit n == 1 ? 0 : 1}' "$_fl" > "$_fl.new" \
+		&& bash -n "$_fl.new" && cat "$_fl.new" > "$_fl"
+	rm -f "$_fl.new" /tmp/pidesktop-tz-guard
+fi
+grep -q pidesktop-tz-guard "$_fl" 2>/dev/null && bash -n "$_fl" && log "first login: a failed location lookup keeps en_US.UTF-8 and asks for the time zone" \
+	|| warn "CRITICAL: first login: time-zone guard NOT inserted (armbian-firstlogin changed?): a refused lookup breaks the first login"
 # Armbian's first login turns on GDM autologin for the new user ("1st run goes without login"). Plaid Pi shows the login
 # screen (lock screen, several users, and the branding lives there): keep the file it writes, with autologin off.
 if [[ -f $_fl ]] && grep -q 'AutomaticLoginEnable = true' "$_fl"; then
