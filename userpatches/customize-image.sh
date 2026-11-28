@@ -1064,6 +1064,37 @@ install -Dm0644 "$OV"/etc/systemd/journald.conf.d/10-pidesktop-persistent.conf /
 install -d -m2755 -g systemd-journal /var/log/journal 2>/dev/null || install -d /var/log/journal
 log "journald: persistent (200 MB)"
 
+# ---------------------------------------------------------------- RK3588 only: firmware no driver here can load, the kernel's second device-tree copy
+# Measured 2026-11-19 on the 5 Plus (kernel 6.1.191 vendor): armbian-firmware is 545 MB, and no module or built-in driver of
+# this kernel declares anything in the parts below. Qualcomm phone/laptop SoC firmware (qcom/: Adreno GPU, SoC DSPs, video;
+# adsp*: a Qualcomm DSP image; 372 MB); Wi-Fi 7 cards this 6.1 kernel has no driver for (ath12k/, mediatek/mt7925/: if a
+# kernel with ath12k or mt7925 ever ships, drop those two patterns); other SoCs' video and DSP firmware (mediatek/mt81xx,
+# Amlogic meson/ + video/, i.MX imx/ + vpu/ + v4l-coda*, Chips&Media cnm/, Samsung s5p-mfc*, Tegra nvidia/); TI WiLink
+# ti-connectivity/ (no wlcore), Novatek tablet panels novatek/ and Seekwave seekwave/ (no drivers). Kept: every Wi-Fi,
+# Bluetooth and network family this kernel drives (rkwifi/ and ap62xx/ for bcmdhd, updates/ with ath11k and regulatory.db,
+# uwe562x/ for sprdwl, ...) and LICENSES/. linux-image also ships a second copy of every device tree in
+# /usr/lib/linux-image-<version>/ for u-boot-menu/flash-kernel, which Plaid Pi does not use (boot.scr loads /boot/dtb/).
+# About 536 MB on disk and ~150 MB of the download. dpkg's path-exclude keeps them out when the firmware or the kernel is
+# updated later; armbian-firmware lists its files under /lib/firmware, so both spellings are excluded.
+NOTRK="qcom/* adsp* ath12k/* mediatek/mt7925/* mediatek/mt81* meson/* video/* imx/* vpu/* v4l-coda* cnm/* s5p-mfc* nvidia/* ti-connectivity/* novatek/* seekwave/*"
+FWB=$(du -sb /usr/lib/firmware | cut -f1); DTC=$(du -scb /usr/lib/linux-image-*/ 2>/dev/null | tail -1 | cut -f1)
+{
+	echo "# Plaid Pi (RK3588 only): firmware no driver in this kernel can load, and the kernel's second device-tree copy."
+	echo "# Written by the Plaid Pi recipe's customize-image.sh. Delete this file to get them back with the next package update."
+	for p in $NOTRK; do echo "path-exclude=/lib/firmware/$p"; echo "path-exclude=/usr/lib/firmware/$p"; done
+	echo "path-exclude=/usr/lib/linux-image-*/*"
+} > /etc/dpkg/dpkg.cfg.d/90-pidesktop-rk3588-only
+chmod 644 /etc/dpkg/dpkg.cfg.d/90-pidesktop-rk3588-only   # the chroot umask left it group-writable (664); dpkg.cfg.d files are 644
+for p in $NOTRK; do
+	t=${p%/\*}; case $t in ''|/*|.*) warn "RK3588 only: skipping odd pattern '$p'"; continue ;; esac
+	rm -rf /usr/lib/firmware/$t   # unquoted on purpose: adsp*, mt81*, v4l-coda*, s5p-mfc* are globs
+done
+find /usr/lib -mindepth 1 -maxdepth 1 -type d -name 'linux-image-*' -exec find {} -mindepth 1 -delete \;
+for k in rkwifi brcm arm/mali rtl_nic mediatek ath11k intel updates LICENSES; do
+	[ -e "/usr/lib/firmware/$k" ] || { warn "CRITICAL: RK3588 only: /usr/lib/firmware/$k is gone — refusing to finish this image"; exit 1; }
+done
+log "RK3588 only: firmware $((FWB / 1048576)) -> $(( $(du -sb /usr/lib/firmware | cut -f1) / 1048576 )) MiB, second device-tree copy ($((DTC / 1048576)) MiB) removed; dpkg path-exclude: /etc/dpkg/dpkg.cfg.d/90-pidesktop-rk3588-only"
+
 # ---------------------------------------------------------------- final guard: a desktop image must still contain its desktop
 # (The first version of this guard sat after the script's exit 0 and never ran; bake #4 of 2026-10-03 shipped without
 # GNOME's Help content because of a purge this guard would not have caught either. Belt and braces: it runs here.)
