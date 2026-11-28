@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Plaid Pi <286489597+defcom5-rockchip@users.noreply.github.com>
+Date: Thu, 19 Nov 2026 20:00:00 +0000
+Subject: [PATCH] arm64: dts: rockchip: orangepi-5-plus: mux the eMMC pins
+
+The vendor rk3588s.dtsi gives the sdhci node no pinctrl, so the twelve eMMC pins (GPIO2_A0-A3 for
+CMD/CLKOUT/DATA_STROBE/RSTN, GPIO2_D0-D7 for the data lines) keep whatever function the boot loader
+left them in. Their reset function is GPIO (TRM BUS_IOC_GPIO2A/2D_IOMUX_SEL, reset 0).
+
+The SD card's U-Boot SPL muxes them unconditionally in arch_cpu_init(), so a board that starts from
+the card's own loader sees its eMMC. A loader in the SPI flash runs instead of that SPL. With Orange
+Pi's SPI loader the pins stay GPIO (read on an Orange Pi 5 Plus: BUS_IOC 0x40/0x58/0x5c = 0), the
+controller probes but is wired to nothing, and a fitted eMMC module never appears. Mainline
+rk3588-base.dtsi has this pinctrl.
+
+Mux them here, for the 5 Plus only: on the Orange Pi 5/5B the same pads also carry the FSPI M0 SPI
+flash.
+
+Two pin configs differ from the stock groups so that boards which already boot from eMMC (and so run
+with the SPL's settings) see no change:
+ - EMMC_CLKOUT at drive level 5 (25 ohm), as the SPL sets it when booting from eMMC; the stock group
+   sets level 2 (50 ohm). Command and data stay at level 2 (50 ohm), as the SPL sets them.
+ - EMMC_DATA_STROBE keeps its power-on pull-down (EMMC_IOC_GPIO2A_P reset 0x57); the stock group
+   disables it. Mainline uses pull-down too. The board also has R58, 47K to ground.
+
+Tested on an Orange Pi 5 Plus with Orange Pi's SPI loader (as a DT overlay that the compiled result
+of this patch matches exactly): all twelve pins switch to function 1 and are owned by fe2e0000.mmc,
+drive and pull registers read the intended values, and the rest of the system is unchanged.
+
+Assisted-by: LLM
+---
+--- a/arch/arm64/boot/dts/rockchip/rk3588-orangepi-5-plus.dts
++++ b/arch/arm64/boot/dts/rockchip/rk3588-orangepi-5-plus.dts
+@@ -1110,9 +1110,26 @@
+     max-frequency = <200000000>;
+     mmc-hs400-1_8v;
+     mmc-hs400-enhanced-strobe;
++    /*
++     * rk3588s.dtsi gives sdhci no pinctrl, so the eMMC pins (GPIO2_A0-A3, GPIO2_D0-D7) keep whatever the
++     * loader left: the SD card's U-Boot SPL muxes them, an Orange Pi or Joshua Riek SPI loader does not,
++     * and the eMMC then never shows up. Mux them here, as mainline rk3588-base.dtsi does.
++     */
++    pinctrl-names = "default";
++    pinctrl-0 = <&emmc_rstnout &emmc_bus8 &emmc_clk &emmc_cmd &emmc_data_strobe>;
+     status = "okay";
+ };
+ 
++/* Clock at 25 ohm (level 5), as Rockchip's SPL drives it when it boots from eMMC; the stock group sets 50 ohm. */
++&emmc_clk {
++    rockchip,pins = <2 RK_PA1 1 &pcfg_pull_up_drv_level_5>;
++};
++
++/* Keep the data strobe's power-on pull-down (mainline's setting too); the stock group turns it off. */
++&emmc_data_strobe {
++    rockchip,pins = <2 RK_PA2 1 &pcfg_pull_down>;
++};
++
+ &sdmmc {
+     max-frequency = <150000000>;
+     no-sdio;
