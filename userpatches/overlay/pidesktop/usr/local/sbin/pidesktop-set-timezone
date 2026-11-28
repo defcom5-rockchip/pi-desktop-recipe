@@ -1,0 +1,57 @@
+#!/bin/bash
+# pidesktop-set-timezone [USER] — Plaid Pi's first-login time zone and language, run by armbian-firstlogin in place of
+# Armbian's location lookup and its locale and time-zone lists (the maintainer, 2026-11-28: "we gotta fix that back to simple";
+# a refused lookup set the time zone to "null", and the 341-locale list was no help).
+# Nothing is sent to any service. The language is English (US); System Settings > Region & Language changes it later.
+# PRESET_TIMEZONE and PRESET_LOCALE (Armbian's first-login presets) skip the questions. PD_ROOT: for tests on a copy.
+set -u
+R=${PD_ROOT:-}
+ZONES=(
+	"US Eastern       (New York)|America/New_York"
+	"US Central       (Chicago)|America/Chicago"
+	"US Mountain      (Denver)|America/Denver"
+	"US Arizona       (Phoenix)|America/Phoenix"
+	"US Pacific       (Los Angeles)|America/Los_Angeles"
+	"US Alaska        (Anchorage)|America/Anchorage"
+	"US Hawaii        (Honolulu)|Pacific/Honolulu"
+	"UK and Ireland   (London)|Europe/London"
+	"Central Europe   (Berlin, Paris)|Europe/Berlin"
+	"China            (Shanghai)|Asia/Shanghai"
+	"Taiwan           (Taipei)|Asia/Taipei"
+	"Japan            (Tokyo)|Asia/Tokyo"
+	"Australia East   (Sydney)|Australia/Sydney"
+	"UTC|Etc/UTC"
+)
+valid(){ [[ $1 =~ ^[A-Za-z]+(/[A-Za-z0-9_+-]+)*$ ]] && [ -f "$R/usr/share/zoneinfo/$1" ]; }
+set_tz(){ timedatectl set-timezone "$1" 2>/dev/null || ln -sfn "/usr/share/zoneinfo/$1" "$R/etc/localtime"; }
+
+tz=${PRESET_TIMEZONE:-}
+if [ -n "$tz" ] && ! valid "$tz"; then echo "The preset time zone \"$tz\" is not one this system knows: choose one."; tz=""; fi
+if [ -z "$tz" ]; then
+	echo -e "\nChoose your time zone:\n"
+	n=0; for z in "${ZONES[@]}"; do n=$((n + 1)); printf ' %2d) %s\n' "$n" "${z%%|*}"; done
+	other=$((n + 1)); printf ' %2d) %s\n\n' "$other" "Somewhere else (the full list)"
+	while :; do
+		read -r -p "Time zone (1-$other): " a || { tz=Etc/UTC; echo; break; }   # no terminal: UTC, never a loop
+		[[ $a =~ ^[0-9]+$ ]] || continue
+		if [ "$a" -ge 1 ] && [ "$a" -le "$n" ]; then tz=${ZONES[$((a - 1))]##*|}; break; fi
+		if [ "$a" -eq "$other" ]; then
+			t=$(tzselect | tail -n 1)
+			if valid "$t"; then tz=$t; break; fi
+			echo "That is not a time zone name this system knows; choose again."
+		fi
+	done
+fi
+set_tz "$tz"
+echo "Time zone: $tz"
+
+# Language: English (US) unless preset. update-locale writes /etc/locale.conf, which /etc/default/locale links to on Ubuntu
+# 26.04; Armbian's step replaced that link with a copy, so later changes went to one file and not the other: keep the link.
+loc=${PRESET_LOCALE:-en_US.UTF-8}
+if ! locale -a 2>/dev/null | grep -qix "$(sed 's/UTF-8$/utf8/I' <<< "$loc")"; then
+	sed -i "s/^# *\(${loc//./\\.} \)/\1/" "$R/etc/locale.gen" && locale-gen "$loc" > /dev/null 2>&1
+fi
+update-locale LANG="$loc" LANGUAGE="$loc" LC_MESSAGES="$loc"
+[ -f "$R/etc/locale.conf" ] && [ ! -L "$R/etc/default/locale" ] && ln -sfn ../locale.conf "$R/etc/default/locale"
+[ "$loc" = en_US.UTF-8 ] && echo "Language: English (US). Change it in System Settings > Region & Language." || echo "Language: $loc"
+exit 0
