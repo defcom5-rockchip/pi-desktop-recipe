@@ -751,28 +751,45 @@ if [[ -f $_fl ]] && ! grep -q pidesktop-wifi-radio "$_fl"; then
 ' "$_fl"
 fi
 grep -q pidesktop-wifi-radio "$_fl" 2>/dev/null && bash -n "$_fl" && log "first login: Wi-Fi radio off when wired and no Wi-Fi network set up" || warn "first login: Wi-Fi radio step NOT inserted (armbian-firstlogin changed?)"
-# Armbian's first login looks the time zone up from the public IP (ipinfo.io, then ipwhois.app). On 2026-11-28 ipwhois.app answered
-# {"success":false,"message":"Rate limit exceeded"}: jq made that "null", the time zone was set to "null", the locale came out empty,
-# every line of /etc/locale.gen was enabled and ~500 locales were generated for many minutes. The first login looked hung, a restart
-# cut it off, and the desktop was never switched on. Armbian's code was the same in 6.5; the service changed. The guard: without a real
-# time zone and country code, keep the image's en_US.UTF-8 and ask for the time zone (tzselect). Tested in a sandbox against the
-# function from the 7.0 image: refused, empty and good answers.
-if [[ -f $_fl ]] && ! grep -q pidesktop-tz-guard "$_fl"; then
-	cat > /tmp/pidesktop-tz-guard <<'GUARD'
-	# pidesktop-tz-guard: Plaid Pi — a refused lookup (ipwhois.app answers {"success":false,"message":"Rate limit exceeded"},
-	# which jq turns into "null") set the time zone to "null" and an empty locale, which enabled every line of /etc/locale.gen
-	# and generated ~500 locales for many minutes (2026-11-28). Without a real answer: keep the image's locale, ask for the time zone.
-	if [[ ! "${TZDATA}" =~ ^[A-Za-z]+(/[A-Za-z0-9_+-]+)+$ || ! "${CCODE}" =~ ^[A-Z]{2}$ ]]; then
-		TZDATA=""; CCODE=""; SET_LANG_BASED_ON_LOCATION="${SET_LANG_BASED_ON_LOCATION:-n}"; PRESET_LOCALE="${PRESET_LOCALE:-en_US.UTF-8}"
-		echo -e "\nYour location could not be looked up: the language stays English (US), and you choose your time zone next."
-	fi
-GUARD
-	awk -v g=/tmp/pidesktop-tz-guard '{print} /^\tCCODE=\$\(echo "\$\{RES\}" \| cut -d"," -f3 \| xargs\)$/ {while ((getline l < g) > 0) print l; n++} END {exit n == 1 ? 0 : 1}' "$_fl" > "$_fl.new" \
-		&& bash -n "$_fl.new" && cat "$_fl.new" > "$_fl"
-	rm -f "$_fl.new" /tmp/pidesktop-tz-guard
+# Time zone and language at first login: Plaid Pi's short menu (pidesktop-set-timezone) instead of Armbian's location lookup and
+# its lists (the maintainer, 2026-11-28: "we gotta fix that back to simple"; "short menu but add china, taiwan, japan").
+# Why: Armbian looks the zone up from the public IP (ipinfo.io, then ipwhois.app over plain http). On 2026-11-28 ipwhois.app
+# answered "Rate limit exceeded": the zone became "null", every locale was enabled and generated for many minutes, and a restart
+# left the board without its desktop; the fallback lists (341 locales, and tzselect's three
+# levels) were no better. Armbian's step still runs for its Wi-Fi offer (no internet: connect a wireless network), with a local
+# check (a default route) in place of asking ipinfo.io, and returns before the lookup; nothing is sent anywhere.
+install -Dm0755 -o root -g root "$OV"/usr/local/sbin/pidesktop-set-timezone /usr/local/sbin/pidesktop-set-timezone
+if [[ -f $_fl ]] && ! grep -q pidesktop-set-timezone "$_fl"; then
+	python3 - "$_fl" <<'PY' || warn "CRITICAL: first login: time-zone menu NOT inserted (armbian-firstlogin changed?)"
+import sys
+p = sys.argv[1]; s = open(p).read()
+def one(old, new, count=1):
+    global s
+    n = s.count(old)
+    if n != count: sys.exit(f"anchor found {n} times, want {count}: {old[:70]!r}")
+    s = s.replace(old, new)
+one(". /usr/lib/armbian/armbian-common\n",
+    ". /usr/lib/armbian/armbian-common\n"
+    "# Plaid Pi: \"is there internet?\" from a default route, without asking an outside service for this board's address\n"
+    "pidesktop_online() { ip -4 route show default 2>/dev/null | grep -q . && echo online; }\n")
+one("curl --max-time 5 -s https://ipinfo.io/ip", "pidesktop_online", count=3)
+one("\t# Call the geolocation API and capture the output\n",
+    "\t# Plaid Pi: no location lookup and no locale or time-zone lists here; pidesktop-set-timezone asks (after this step)\n"
+    "\t[ -n \"${PIDESKTOP_REGION:-}\" ] && return 0\n"
+    "\t# Call the geolocation API and capture the output\n")
+one("\tset_timezone_and_locales || exit 1\n",
+    "\tPIDESKTOP_REGION=1 set_timezone_and_locales || exit 1\n"
+    "\tPRESET_TIMEZONE=\"${PRESET_TIMEZONE:-}\" PRESET_LOCALE=\"${PRESET_LOCALE:-}\" /usr/local/sbin/pidesktop-set-timezone \"${RealUserName:-}\" || exit 1\n")
+open(p + ".new", "w").write(s)
+PY
+	[[ -f $_fl.new ]] && bash -n "$_fl.new" && cat "$_fl.new" > "$_fl"
+	rm -f "$_fl.new"
 fi
-grep -q pidesktop-tz-guard "$_fl" 2>/dev/null && bash -n "$_fl" && log "first login: a failed location lookup keeps en_US.UTF-8 and asks for the time zone" \
-	|| warn "CRITICAL: first login: time-zone guard NOT inserted (armbian-firstlogin changed?): a refused lookup breaks the first login"
+if grep -q '/usr/local/sbin/pidesktop-set-timezone' "$_fl" 2>/dev/null && ! grep -q 'ipinfo.io' "$_fl" && bash -n "$_fl" && [[ -x /usr/local/sbin/pidesktop-set-timezone ]]; then
+	log "first login: Plaid Pi's short time-zone menu, no location lookup (nothing sent anywhere)"
+else
+	warn "CRITICAL: first login: time-zone menu NOT in place (armbian-firstlogin changed?)"
+fi
 # Armbian's first login turns on GDM autologin for the new user ("1st run goes without login"). Plaid Pi shows the login
 # screen (lock screen, several users, and the branding lives there): keep the file it writes, with autologin off.
 if [[ -f $_fl ]] && grep -q 'AutomaticLoginEnable = true' "$_fl"; then
