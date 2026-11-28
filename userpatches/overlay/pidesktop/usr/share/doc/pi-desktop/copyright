@@ -11,7 +11,8 @@ Comment:
  .
   * Plaid Pi's own programs and scripts (/usr/local/bin/pidesktop-*, /usr/local/sbin/pidesktop-*,
     Cinemosk, the picture-settings app (/usr/local/bin/cinemosk) with its mpv script (/etc/mpv/scripts/pidesktop-cinema.lua)
-    and disc launcher (/usr/local/bin/cinemosk-play),
+    and disc launcher (/usr/local/bin/cinemosk-play) with its guide (/usr/share/doc/pi-desktop/Playing-DVDs-and-Blu-rays.pdf;
+    source: userpatches/docs/ in the recipe repository),
     the two Files add-ons, the Network Drive window and its root helper, the Widevine pointers
     (/etc/chromium.d/pidesktop-widevine and the Firefox launcher's MOZ_GMP_PATH, 6.0: point Chromium and Firefox at Chrome's
     own Widevine; nothing copied), systemd units, configuration):
