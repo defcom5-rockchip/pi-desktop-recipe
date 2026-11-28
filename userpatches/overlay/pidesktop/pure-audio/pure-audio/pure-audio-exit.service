@@ -1,0 +1,7 @@
+[Unit]
+Description=Leave Pure Audio (starts the desktop)
+
+[Service]
+Type=oneshot
+# pure-audio.target conflicts with graphical.target, so it and its PartOf= units stop
+ExecStart=/bin/systemctl --no-block start graphical.target

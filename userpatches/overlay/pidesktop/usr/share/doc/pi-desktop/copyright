@@ -38,6 +38,10 @@ Comment:
   * Pro Updates 1.5.0, the update window (pro-updates, pro-updates-gui and its root helper): GPL-3.0-or-later,
     by the Plaid Pi maintainer. Source: https://github.com/defcom5-rockchip/pro-updates tag v1.5.0; licence
     details in /usr/share/doc/pro-updates/copyright.
+  * Pure Audio (7.0), the headless music mode: its player and phone page (/usr/local/bin/pure-audio-player), the
+    pure-audio command, its tune script, systemd units and polkit rule, and its guide
+    (/usr/share/doc/pure-audio/Pure-Audio-Guide.pdf): MIT, by the Plaid Pi maintainer. Licence text in
+    /usr/local/lib/pure-audio/src/LICENSE, next to the sources the first login installs for the new account.
   * libpidesktop-ffmali (/usr/local/lib/pidesktop-firefox-mali), the small library Plaid Pi's Firefox launcher loads so
     the unmodified Firefox can use the hardware video decoder with the Mali driver: LGPL-2.1-or-later, Plaid Pi's.
     Complete source in /usr/share/pi-desktop/firefox/. Not part of Firefox; not made or endorsed by Mozilla.

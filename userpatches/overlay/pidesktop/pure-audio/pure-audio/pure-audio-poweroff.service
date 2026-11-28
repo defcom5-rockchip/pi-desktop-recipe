@@ -1,0 +1,6 @@
+[Unit]
+Description=Shut the board down (the Shut down button on the Pure Audio phone page)
+
+[Service]
+Type=oneshot
+ExecStart=/bin/systemctl --no-block poweroff

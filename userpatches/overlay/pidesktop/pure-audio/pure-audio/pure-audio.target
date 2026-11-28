@@ -1,0 +1,9 @@
+[Unit]
+Description=Pure Audio: headless music playback (no desktop)
+Documentation=file:/usr/local/share/doc/pure-audio/README.md
+Requires=multi-user.target
+After=multi-user.target
+Conflicts=graphical.target display-manager.service
+Wants=pure-audio-tune.service pure-audio.service pure-audio-fan.service
+# the kernel command line (systemd.unit=pure-audio.target) starts it in isolate mode
+AllowIsolate=yes

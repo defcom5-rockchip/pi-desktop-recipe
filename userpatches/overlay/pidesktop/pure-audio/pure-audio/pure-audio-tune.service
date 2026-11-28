@@ -1,0 +1,14 @@
+[Unit]
+Description=Pure Audio: quiet the board (radios, CPU, USB interrupts, desktop audio)
+PartOf=pure-audio.target
+Before=pure-audio.service
+# Conflicts= gives no ordering: the desktop is fully down before "tune start", and
+# "tune stop" (PipeWire sockets, radios) is done before SDDM starts again
+After=graphical.target display-manager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=/etc/default/pure-audio
+ExecStart=/usr/local/lib/pure-audio/tune start
+ExecStop=/usr/local/lib/pure-audio/tune stop

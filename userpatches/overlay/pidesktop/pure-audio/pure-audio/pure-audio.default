@@ -1,0 +1,22 @@
+# Pure Audio settings (read by pure-audio.service and the tune script)
+# Music folder: set by "pure-audio share" (each NFS share is a folder in /mnt/nfs), or any mounted directory
+PA_ROOT=/mnt/nfs
+# Control page port (open http://<board>:PORT/ on your phone)
+PA_PORT=8930
+# DAC: auto = first USB audio device, or e.g. hw:CARD=XMC1,DEV=0
+PA_DAC=auto
+# RAM staging budget in MiB (0 = 40 % of RAM, at most 8 GiB). The staging RAM disk itself
+# is private to the service (set in pure-audio.service).
+PA_STAGE_MB=0
+# Real-time priority for the player (mpv), and the CPU core it and the DAC's USB
+# interrupt are pinned to (a big A76 core; 0 or empty = leave alone)
+PA_RTPRIO=70
+PA_CPU=7
+# Turn Wi-Fi / Bluetooth off while in Pure Audio (only if Ethernet is up)
+PA_WIFI_OFF=1
+PA_BT_OFF=1
+# Fan: off while in Pure Audio; back on when the SoC reaches PA_FAN_ON_AT (C, at most 74: the
+# kernel slows the CPU at 75), off again below PA_FAN_OFF_BELOW (C). 0 = leave the fan to the driver.
+PA_FAN_OFF=1
+PA_FAN_ON_AT=70
+PA_FAN_OFF_BELOW=60

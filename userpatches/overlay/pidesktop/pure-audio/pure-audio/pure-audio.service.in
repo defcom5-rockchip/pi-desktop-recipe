@@ -1,0 +1,24 @@
+[Unit]
+Description=Pure Audio player (phone control page)
+After=network-online.target remote-fs.target sound.target pure-audio-tune.service
+Wants=network-online.target
+PartOf=pure-audio.target
+
+[Service]
+Type=simple
+User=@USER@
+SupplementaryGroups=audio
+EnvironmentFile=/etc/default/pure-audio
+Environment=PA_MODE=1 PA_OUTPUT=local PA_RUNDIR=/run/pure-audio PA_STAGE=/run/pure-audio-stage
+# mpv's socket and the RAM copies live outside /dev/shm: logind (RemoveIPC=yes, the
+# default) deletes a user's /dev/shm files when their last session ends, and Pure Audio
+# runs with no session at all once the desktop is closed
+RuntimeDirectory=pure-audio
+RuntimeDirectoryMode=0700
+# /run/pure-audio-stage: a tmpfs that pure-audio-tune mounts for us (owned by @USER@)
+ExecStart=/usr/local/bin/pure-audio-player --web --root ${PA_ROOT} --port ${PA_PORT}
+# mpv (the audio path) runs SCHED_FIFO via PA_RTPRIO; the web app itself stays normal
+LimitRTPRIO=90
+Nice=-5
+Restart=on-failure
+RestartSec=3

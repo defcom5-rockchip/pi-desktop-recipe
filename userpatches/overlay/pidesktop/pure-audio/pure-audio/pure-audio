@@ -1,0 +1,232 @@
+#!/bin/bash
+# pure-audio: switch the board between the desktop and Pure Audio (headless music).
+#   pure-audio on [--ask]    switch to Pure Audio now (the desktop stops)
+#   pure-audio off           back to the desktop
+#   pure-audio status        what is running, and the phone address
+#   pure-audio boot on|off   start in Pure Audio at power-on (or not)
+#   pure-audio share NAS:/volume1/Music [NAME]   add this NFS share to the music (read-only)
+#   pure-audio share                             show the NFS music shares
+#   pure-audio share remove NAME|all             take one share (or all) out again
+set -u
+ENV=/boot/armbianEnv.txt
+DEFAULTS=${PA_DEFAULTS:-/etc/default/pure-audio}   # PA_DEFAULTS / PA_FSTAB: for testing on copies
+FSTAB=${PA_FSTAB:-/etc/fstab}
+MARK="# pure-audio music share (written by: pure-audio share)"
+# read-only, so "soft" is safe: a NAS that stops answering gives the player an error it can
+# report (and pause on) instead of a read that hangs for ever. automount + nofail: the board
+# boots without the NAS, and the share mounts the first time the music is read.
+NFSOPTS="ro,soft,timeo=150,retrans=3,_netdev,nofail,x-systemd.automount,x-systemd.mount-timeout=30"
+fstab_escape(){ local s=$1; s=${s//\\/\\134}; s=${s// /\\040}; s=${s//$'\t'/\\011}; printf '%s' "$s"; }
+atomic_write(){ # FILE: stdin replaces FILE in one rename, keeping its mode and owner
+  local f=$1 tmp; tmp=$(mktemp "$f.XXXXXX") || return 1
+  cat > "$tmp" || { rm -f "$tmp"; return 1; }
+  chmod --reference="$f" "$tmp"; chown --reference="$f" "$tmp"
+  sync "$tmp" && mv "$tmp" "$f" && sync "$(dirname "$f")"
+}
+as_root(){ [ "$(id -u)" = 0 ] || [ -n "${PA_FSTAB:-}" ]; }   # tests on copies run as the user
+NFSDIR=/mnt/nfs   # one folder per share; this folder is the music folder, each share a top-level source
+share_lines(){ awk -v m="$MARK" 'p { print; p = 0 } $0 == m { p = 1 }' "$FSTAB"; }   # our fstab lines
+share_drop(){ # MOUNTPOINTS (escaped, one per line): fstab without our lines for them
+  SET=$1 awk -v m="$MARK" 'BEGIN { n = split(ENVIRON["SET"], a, "\n"); for (i = 1; i <= n; i++) if (a[i] != "") d[a[i]] = 1 }
+       p { p = 0; if ($2 in d) next; print m; print; next } $0 == m { p = 1; next } { print }' "$FSTAB"
+}
+fstab_unescape(){ sed -e 's/\\040/ /g' -e 's/\\011/\t/g' -e 's/\\134/\\/g'; }
+share_name(){ # a folder name that is safe in fstab, systemd and the page: letters, digits, space, . _ ( ) + , & -
+  sed -e "s/[^A-Za-z0-9 ._()+,&-]/ /g" -e 's/  */ /g' -e 's/^[ .]*//' -e 's/ *$//' <<< "$1"
+}
+share_list(){ # NAS:/path -> folder, for people
+  share_lines | while read -r src emp _; do
+    printf '  %s  ->  %s\n' "$(fstab_unescape <<< "$src")" "$(fstab_unescape <<< "$emp")"
+  done
+}
+set_root(){ # PA_ROOT=DIR in the settings file (the line replaced, or added)
+  awk -v r="$1" '/^PA_ROOT=/ { print "PA_ROOT=" r; s = 1; next } { print }
+                 END { if (!s) print "PA_ROOT=" r }' "$DEFAULTS" | atomic_write "$DEFAULTS"
+}
+share_hint(){ # mount.nfs's message -> what to check
+  case "$1" in
+    *"access denied"*|*"Permission denied"*)
+      echo "The NAS refused this board. In DSM: Control Panel > Shared Folder > (the folder) > Edit >"
+      echo "NFS Permissions: the rule's Hostname or IP must be this board's address ($(addr))." ;;
+    *"No such file"*|*"does not exist"*)
+      echo "No such folder on the NAS. The path is shown at the bottom left of the folder's NFS"
+      echo "Permissions tab in DSM, for example /volume1/Music (capitals count)." ;;
+    *)
+      echo "Check the NAS address, and that DSM's Control Panel > File Services > NFS has"
+      echo "Enable NFS service ticked." ;;
+  esac
+}
+port(){ sed -n 's/^PA_PORT=//p' /etc/default/pure-audio 2>/dev/null || echo 8930; }
+addr(){ ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="src") print $(i+1)}'; }
+ask(){
+  local msg="Switch to Pure Audio? The desktop will close. Control the music from your phone at http://$(addr):$(port)/"
+  if command -v kdialog >/dev/null && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then kdialog --title "Pure Audio" --yesno "$msg"
+  elif command -v zenity >/dev/null && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then zenity --question --title="Pure Audio" --text="$msg"
+  else return 0; fi
+}
+music_root(){ # PA_ROOT as the service reads it: last line wins, an inline "# comment" and quotes dropped
+  sed -n 's/^PA_ROOT=//p' "$DEFAULTS" 2>/dev/null | tail -n 1 | sed -e 's/[[:space:]]#.*$//' -e 's/[[:space:]]*$//' -e 's/^"\(.*\)"$/\1/'
+}
+no_music(){ # MESSAGE [--ask]: say it in a window when started from the menu, and always on stderr
+  if [ "${2:-}" = --ask ] && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+    if command -v kdialog >/dev/null; then kdialog --title "Pure Audio" --error "$1"
+    elif command -v zenity >/dev/null; then zenity --error --title="Pure Audio" --text="$1"; fi
+  fi
+  echo "$1" >&2
+}
+case "${1:-status}" in
+  on)
+    # Without music the player has nothing to show and the desktop would close for nothing: stay on the desktop.
+    r=$(music_root)
+    if [ -z "$r" ] || [ ! -d "$r" ] || [ -z "$(ls -A "$r" 2>/dev/null)" ]; then
+      no_music "Pure Audio has no music yet: the music folder (${r:-not set}) is missing or empty. Add your NAS share first, in a terminal: pure-audio share NAS:/volume1/Music  (the Pure Audio guide shows how). The desktop stays open." "${2:-}"
+      exit 1
+    fi
+    [ "${2:-}" = --ask ] && { ask || exit 0; }
+    systemctl start pure-audio-enter.service ;;
+  off)
+    systemctl start pure-audio-exit.service ;;
+  status)
+    if systemctl -q is-active pure-audio.target; then
+      echo "Pure Audio is ON. Phone: http://$(addr):$(port)/"
+      systemctl --no-pager -n 0 status pure-audio.service | sed -n '1,3p'
+    else
+      echo "Pure Audio is off (desktop mode)."
+    fi
+    grep -q "systemd.unit=pure-audio.target" "$ENV" 2>/dev/null && echo "Starts in Pure Audio at power-on." ;;
+  boot)
+    [ "$(id -u)" = 0 ] || exec sudo "$0" "$@"
+    case "${2:-}" in on|off) ;; *) echo "usage: pure-audio boot on|off"; exit 2 ;; esac
+    F=${PA_ARMBIANENV:-$ENV}          # PA_ARMBIANENV: for testing on a copy
+    [ -f "$F" ] || { echo "no $F: cannot set the boot mode"; exit 1; }
+    [ -f "$F.bak-pure-audio" ] || cp -p "$F" "$F.bak-pure-audio"
+    # one pass into a temp file: LF line endings (a CR would reach the kernel command
+    # line), the old token dropped, the new one added to extraargs (or a new line), and a
+    # final newline (appending to a file without one glued text onto e.g. rootdev=).
+    # Then sync, a single rename, sync: an unplug never leaves a half-written boot config.
+    tmp=$(mktemp "$F.XXXXXX") || exit 1
+    tr -d '\r' < "$F" | awk -v on="$2" '
+      /^extraargs=/ {
+        gsub(/[ \t]*systemd\.unit=pure-audio\.target/, "")
+        sub(/^extraargs=[ \t]*/, "extraargs=")
+        if (on == "on") $0 = $0 (($0 == "extraargs=") ? "" : " ") "systemd.unit=pure-audio.target"
+        seen = 1
+      }
+      { print }
+      END { if (!seen && on == "on") print "extraargs=systemd.unit=pure-audio.target" }' > "$tmp" \
+      || { rm -f "$tmp"; echo "could not write $F"; exit 1; }
+    chmod --reference="$F" "$tmp"; chown --reference="$F" "$tmp"
+    sync "$tmp" && mv "$tmp" "$F" && sync "$(dirname "$F")"
+    n=$(grep -c 'systemd\.unit=pure-audio\.target' "$F")
+    if [ "$2" = on ] && [ "$n" -eq 1 ] && grep -q '^extraargs=.*systemd\.unit=pure-audio\.target' "$F"; then
+      echo "Next power-on starts in Pure Audio."
+    elif [ "$2" = off ] && [ "$n" -eq 0 ]; then
+      rm -f /var/lib/pure-audio/desktop-once   # a Restart button note has nothing left to do
+      echo "Next power-on starts the desktop."
+    else
+      echo "the boot config did not come out as expected: the original is in $F.bak-pure-audio"; exit 1
+    fi
+    grep '^extraargs=' "$F" || true ;;
+  share)
+    case "${2:-show}" in
+      show)
+        l=$(share_lines)
+        if [ -z "$l" ]; then echo "No NFS music share set up (pure-audio share NAS:/volume1/Music)."
+        else
+          echo "NFS music shares (read-only):"
+          while read -r src emp _; do
+            mp=$(fstab_unescape <<< "$emp")
+            if timeout 40 ls "$mp" >/dev/null 2>&1; then r="reachable"
+            else r="NOT reachable (the NAS is off, or its NFS rule does not allow this board)"; fi
+            printf '  %s  ->  %s  (%s)\n' "$(fstab_unescape <<< "$src")" "$mp" "$r"
+          done <<< "$l"
+        fi
+        echo "Music folder for Pure Audio: $(sed -n 's/^PA_ROOT=//p' "$DEFAULTS" 2>/dev/null)" ;;
+      remove)
+        as_root || exec sudo "$0" "$@"
+        l=$(share_lines); [ -n "$l" ] || { echo "No NFS music share to remove."; exit 0; }
+        want=${3:-}
+        if [ -z "$want" ]; then
+          [ "$(grep -c . <<< "$l")" -eq 1 ] || { echo "There are several shares; say which one (or all):"; share_list
+            echo "  pure-audio share remove NAME   or   pure-audio share remove all"; exit 2; }
+          want=all
+        fi
+        if [ "$want" = all ]; then emps=$(awk '{ print $2 }' <<< "$l")
+        else
+          case $want in
+            *:/*) emps=$(T=$(fstab_escape "${want%/}") awk '$1 == ENVIRON["T"] { print $2 }' <<< "$l") ;;
+            *)    emps=$(T=$(fstab_escape "$NFSDIR/$(share_name "${want#"$NFSDIR"/}")") \
+                         awk 'tolower($2) == tolower(ENVIRON["T"]) { print $2 }' <<< "$l") ;;
+          esac
+          [ -n "$emps" ] || { echo "No NFS music share \"$want\". These are set up:"; share_list; exit 2; }
+        fi
+        [ -f "$FSTAB.bak-pure-audio" ] || cp -p "$FSTAB" "$FSTAB.bak-pure-audio"
+        share_drop "$emps" | atomic_write "$FSTAB" || { echo "could not write $FSTAB"; exit 1; }
+        while read -r emp; do
+          mp=$(fstab_unescape <<< "$emp")
+          if [ -z "${PA_FSTAB:-}" ]; then
+            systemctl stop "$(systemd-escape -p --suffix=automount "$mp")" 2>/dev/null
+            umount "$mp" 2>/dev/null
+          fi
+          rmdir "$mp" 2>/dev/null
+          echo "Removed: $mp"
+        done <<< "$emps"
+        [ -n "${PA_FSTAB:-}" ] || systemctl daemon-reload
+        if [ -z "$(share_lines)" ]; then
+          echo "No NFS music share is left. The music folder setting (PA_ROOT in $DEFAULTS) still points"
+          echo "to $NFSDIR: add a share with pure-audio share NAS:/path, or edit that file."
+        fi
+        if systemctl -q is-active pure-audio.service 2>/dev/null; then
+          systemctl restart pure-audio.service && echo "Pure Audio restarted."
+        fi ;;
+      *:/*)
+        as_root || exec sudo "$0" "$@"
+        src=$2; server=${src%%:*}; path=${src#*:}
+        [[ $server =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] || { echo "\"$server\" is not a NAS name or address"; exit 2; }
+        [[ $path == /* && $path != *[[:cntrl:]]* && $path != *\\* ]] || { echo "\"$path\" is not a folder path such as /volume1/Music"; exit 2; }
+        [ "$path" = / ] || path=${path%/}
+        name=$(share_name "${3:-$(basename "$path")}")
+        [ -n "$name" ] || name=Music
+        mp=$NFSDIR/$name; emp=$(fstab_escape "$mp"); esrc=$(fstab_escape "$server:$path")
+        if T=$emp awk '$1 !~ /^#/ && $2 == ENVIRON["T"] { f = 1 } END { exit !f }' "$FSTAB" \
+           && ! share_lines | T=$emp awk '$2 == ENVIRON["T"] { f = 1 } END { exit !f }'; then
+          echo "$mp is already in $FSTAB for something else: pick another name (pure-audio share $src NAME)"; exit 1
+        fi
+        other=$(share_lines | S=$esrc T=$emp awk '$1 == ENVIRON["S"] && $2 != ENVIRON["T"] { print $2 }')
+        if [ -n "$other" ]; then
+          echo "$server:$path is already a share, at $(fstab_unescape <<< "$other")."; exit 1
+        fi
+        # try it by hand first, so a wrong address or a missing NAS rule is reported now
+        mkdir -p "$mp"
+        err=$(timeout 45 mount -t nfs -o "ro,soft,timeo=150,retrans=3" "$server:$path" "$mp" 2>&1); rc=$?
+        if [ $rc -ne 0 ]; then
+          [ $rc -eq 124 ] && err="no answer within 45 s"
+          echo "Could not open $server:$path over NFS${err:+: $err}"; share_hint "$err"
+          rmdir "$mp" 2>/dev/null; exit 1
+        fi
+        n=$(timeout 60 find "$mp" -maxdepth 3 -name '@eaDir' -prune -o -type f \( -iname '*.flac' -o -iname '*.wav' -o -iname '*.aif*' \
+             -o -iname '*.m4a' -o -iname '*.dsf' -o -iname '*.dff' -o -iname '*.mp3' -o -iname '*.wv' -o -iname '*.ape' \) -print 2>/dev/null | wc -l)
+        umount "$mp" 2>/dev/null || umount -l "$mp"
+        # then for good: our line for this folder replaces an older one; the others stay. One rename.
+        [ -f "$FSTAB.bak-pure-audio" ] || cp -p "$FSTAB" "$FSTAB.bak-pure-audio"
+        { share_drop "$emp"; echo "$MARK"; printf '%s %s nfs %s 0 0\n' "$esrc" "$emp" "$NFSOPTS"; } \
+          | atomic_write "$FSTAB" || { echo "could not write $FSTAB"; exit 1; }
+        [ -f "$DEFAULTS.bak-pure-audio" ] || cp -p "$DEFAULTS" "$DEFAULTS.bak-pure-audio"
+        set_root "$NFSDIR" || { echo "could not write $DEFAULTS"; exit 1; }
+        if [ -z "${PA_FSTAB:-}" ]; then
+          systemctl daemon-reload
+          systemctl restart "$(systemd-escape -p --suffix=automount "$mp")" 2>/dev/null
+          if ! { timeout 40 ls "$mp" >/dev/null 2>&1 && findmnt -n "$mp" >/dev/null; }; then
+            echo "Saved, but the share did not mount from $FSTAB:"
+            echo "  journalctl -b -u $(systemd-escape -p --suffix=mount "$mp")"; exit 1
+          fi
+        fi
+        echo "Added: $server:$path at $mp (read-only; $n music files in its top three folder levels)."
+        echo "The music folder is $NFSDIR; each share is a folder in it. All shares:"; share_list
+        if systemctl -q is-active pure-audio.service 2>/dev/null; then
+          systemctl restart pure-audio.service && echo "Pure Audio restarted with the new music folder."
+        fi ;;
+      *) echo "usage: pure-audio share NAS:/volume1/Music [NAME]   pure-audio share   pure-audio share remove NAME|all"; exit 2 ;;
+    esac ;;
+  *) sed -n '2,8p' "$0"; exit 2 ;;
+esac

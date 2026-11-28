@@ -1066,6 +1066,40 @@ esac
 grep -q PI_DESKTOP_FETCHED /etc/bash.bashrc || cat "$OV"/fastfetch/bash.bashrc.snippet >> /etc/bash.bashrc
 log "test1 fixes: codec udev, mpris-proxy off, mdns+gvfs-fuse+cifs, root ssh key-only, plaid fastfetch"
 
+# ---------------------------------------------------------------- Pure Audio: the desktop steps aside, music plays bit-perfect to a USB DAC from RAM (2026-11)
+# The player service and its polkit rule name the account, which only exists after Armbian's first login: the bake stages the
+# sources (overlay pure-audio/, copied from the app's repository at one commit by the maintainer's sync script) and a first-login
+# step runs their installer for the new user, right after the computer-name step. Nothing starts at boot: the "Pure Audio" menu
+# entry switches, and refuses while there is no music folder yet. The guide (PDF) is in /usr/share/doc/pure-audio and in each new
+# account's Documents folder (the maintainer, 2026-11-28: "have that installed in home/documents").
+PAS=/usr/local/lib/pure-audio/src
+if [[ -f $OV/pure-audio/wiim-hires && -f $OV/pure-audio/pure-audio/install.sh && -f $OV/pure-audio/Pure-Audio-Guide.pdf ]]; then
+	install -d -m0755 "$PAS" "$PAS/pure-audio"
+	install -m0755 "$OV"/pure-audio/wiim-hires "$PAS/wiim-hires"
+	install -m0644 "$OV"/pure-audio/LICENSE "$PAS/LICENSE"
+	[[ -f $OV/pure-audio/SOURCE-COMMIT ]] && install -m0644 "$OV"/pure-audio/SOURCE-COMMIT "$PAS/SOURCE-COMMIT"
+	for f in "$OV"/pure-audio/pure-audio/*; do
+		case ${f##*/} in install.sh|pure-audio|tune) install -m0755 "$f" "$PAS/pure-audio/" ;; *) install -m0644 "$f" "$PAS/pure-audio/" ;; esac
+	done
+	install -Dm0644 "$OV"/pure-audio/Pure-Audio-Guide.pdf /usr/share/doc/pure-audio/Pure-Audio-Guide.pdf
+	install -d -m0755 /etc/skel/Documents /mnt/nfs
+	ln -sfn /usr/share/doc/pure-audio/Pure-Audio-Guide.pdf "/etc/skel/Documents/Pure Audio Guide.pdf"
+	_fl=/usr/lib/armbian/armbian-firstlogin
+	if [[ -f $_fl ]] && ! grep -q pure-audio/src/pure-audio/install.sh "$_fl"; then
+		sed -i '/^\t# ask user to select automated locales or not$/i\
+\t# Plaid Pi: Pure Audio for the new account (its player runs as this user); nothing starts at boot\
+\tif [ -n "${RealUserName:-}" ]; then bash /usr/local/lib/pure-audio/src/pure-audio/install.sh "${RealUserName}" >/dev/null 2>\&1 || logger -t pure-audio "first login: installing Pure Audio for ${RealUserName} failed"; fi\
+' "$_fl"
+	fi
+	if grep -q pure-audio/src/pure-audio/install.sh "$_fl" 2>/dev/null && bash -n "$_fl"; then
+		log "Pure Audio: sources in $PAS (player $(sha256sum "$PAS/wiim-hires" | cut -c1-12)), installed for the new user at first login; guide in ~/Documents"
+	else
+		warn "Pure Audio: first-login install step NOT inserted (armbian-firstlogin changed?)"
+	fi
+else
+	warn "Pure Audio: overlay pure-audio/ incomplete (player, installer or guide missing) — copy Pure Audio into overlay/pidesktop/pure-audio/ before the bake"
+fi
+
 # ---------------------------------------------------------------- persistent journal (hang/crash evidence survives the reboot; 200 MB cap)
 install -Dm0644 "$OV"/etc/systemd/journald.conf.d/10-pidesktop-persistent.conf /etc/systemd/journald.conf.d/10-pidesktop-persistent.conf
 install -d -m2755 -g systemd-journal /var/log/journal 2>/dev/null || install -d /var/log/journal
