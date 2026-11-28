@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Playing DVDs and Blu-rays on Plaid Pi</title>
+<style>
+  @page { size: Letter; margin: 16mm 17mm 16mm 17mm; }
+  :root { --ink: #1f2430; --muted: #5b6270; --rule: #d9d4cf; --accent: #8c2232; --tint: #f6f1ee; --code: #f2f2f4; }
+  * { box-sizing: border-box; }
+  body { margin: 0; color: var(--ink); font: 10.4pt/1.5 "Noto Sans", "DejaVu Sans", sans-serif; }
+  header { border-bottom: 2.5pt solid var(--accent); padding-bottom: 7pt; margin-bottom: 12pt; }
+  h1 { font-size: 21pt; line-height: 1.15; margin: 0 0 3pt; letter-spacing: -0.2pt; }
+  .sub { color: var(--muted); font-size: 10pt; margin: 0; }
+  h2 { font-size: 12.5pt; margin: 15pt 0 5pt; color: var(--accent); break-after: avoid; }
+  p { margin: 0 0 6pt; max-width: 165mm; }
+  ol, ul { margin: 0 0 6pt; padding-left: 16pt; }
+  li { margin: 0 0 3.5pt; }
+  b { font-weight: 650; }
+  code, pre { font-family: "Noto Sans Mono", "DejaVu Sans Mono", monospace; font-size: 8.9pt; }
+  code { background: var(--code); padding: 0.5pt 3pt; border-radius: 2pt; }
+  pre { background: var(--code); border-left: 2pt solid var(--rule); padding: 5pt 7pt; margin: 3pt 0 5pt; white-space: pre; line-height: 1.45; break-inside: avoid; }
+  table { border-collapse: collapse; width: 100%; margin: 2pt 0 6pt; break-inside: avoid; }
+  td { border-top: 0.6pt solid var(--rule); padding: 3.5pt 6pt 3.5pt 0; vertical-align: top; }
+  td:first-child { white-space: nowrap; width: 34%; font-weight: 600; }
+  tr:last-child td { border-bottom: 0.6pt solid var(--rule); }
+  .note { background: var(--tint); border-left: 3pt solid var(--accent); padding: 6pt 9pt; margin: 4pt 0 8pt; break-inside: avoid; }
+  .note p:last-child { margin-bottom: 0; }
+  .small { color: var(--muted); font-size: 9pt; }
+  section { break-inside: auto; }
+  footer { margin-top: 14pt; padding-top: 5pt; border-top: 0.6pt solid var(--rule); color: var(--muted); font-size: 8.5pt; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Playing DVDs and Blu-rays</h1>
+  <p class="sub">Plaid Pi · Cinemosk</p>
+</header>
+
+<p>Plaid Pi plays DVDs and Blu-rays full screen in <b>Cinemosk</b>, with the disc's own menus. You need a USB DVD or
+Blu-ray drive, plugged into a blue (USB 3) port.</p>
+
+<h2>Once: turn on disc support</h2>
+<p>Open Cinemosk. Under <b>Disc support</b>, click <b>Install</b> next to what you need and type your password:</p>
+<ul>
+  <li><b>Java for Blu-ray menus</b>: most film Blu-rays draw their menus with Java. About 45 MB.</li>
+  <li><b>DVD decryption library</b>: bought DVDs are encrypted. Plaid Pi builds this library on your computer, which takes a few minutes.</li>
+</ul>
+
+<h2>Play a disc</h2>
+<ol>
+  <li>Put the disc in the drive and give it a few seconds to spin up.</li>
+  <li>In Cinemosk, next to <b>Play the disc in the drive</b>, click <b>Play</b>. The app menu's <b>Cinemosk disc player</b> does the same.</li>
+  <li>The film plays full screen. Press <b>Q</b> to stop.</li>
+</ol>
+<p>Blu-rays are made for a region. Plaid Pi plays as the region of your time zone: <b>A</b> for the Americas, Japan, Korea,
+Taiwan, Hong Kong and Southeast Asia; <b>B</b> for Europe, Africa, the Middle East, Australia and New Zealand; <b>C</b> for
+mainland China, South and Central Asia and Russia. If a disc says it is for another region, check the time zone in Settings.</p>
+
+<h2>Keys while a disc plays</h2>
+<table>
+  <tr><td>Ctrl+Shift+M</td><td>The Blu-ray pop-up menu. Many films start playing at once and keep their menu here.</td></tr>
+  <tr><td>Ctrl+M</td><td>The disc's main menu</td></tr>
+  <tr><td>Arrow keys and Enter, or the mouse</td><td>Move around a menu and choose</td></tr>
+  <tr><td>Esc</td><td>Back to the previous menu</td></tr>
+  <tr><td>Space</td><td>Pause and play</td></tr>
+  <tr><td>Left and Right</td><td>Skip back or forward 5 seconds (outside a menu)</td></tr>
+  <tr><td>F</td><td>Full screen on or off</td></tr>
+  <tr><td>Q</td><td>Stop and close</td></tr>
+</table>
+
+<h2>Bought Blu-rays</h2>
+<p>Blu-rays you buy are encrypted, and Plaid Pi includes nothing to decrypt them. Cinemosk then says:
+<i>“This Blu-ray is encrypted, as bought Blu-rays are, and Plaid Pi cannot decrypt it.”</i> Blu-rays without
+encryption, such as discs you made yourself, do not need it.</p>
+
+<h2>If something goes wrong</h2>
+<table>
+  <tr><td>“No disc found in a drive”</td><td>Wait a few seconds after putting the disc in, then try again.</td></tr>
+  <tr><td>The film plays, no menu</td><td>Press Ctrl+Shift+M. If a Java menu stays black, install <b>Java for Blu-ray menus</b> under Disc support.</td></tr>
+  <tr><td>“For another region”</td><td>Check that the time zone in Settings is where you live.</td></tr>
+</table>
+
+<footer>Plaid Pi Plus 7.0 · Playing DVDs and Blu-rays · November 2026</footer>
+</body>
+</html>

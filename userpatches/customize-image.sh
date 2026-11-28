@@ -328,6 +328,11 @@ install -Dm0755 -o root -g root "$OV"/usr/local/bin/cinemosk-play /usr/local/bin
 install -Dm0644 -o root -g root "$OV"/usr/share/applications/cinemosk-play.desktop /usr/share/applications/cinemosk-play.desktop
 install -Dm0644 -o root -g root "$OV"/usr/share/mime/packages/cinemosk-disc.xml /usr/share/mime/packages/cinemosk-disc.xml
 [[ $PDDE == kde ]] && install -Dm0644 -o root -g root "$OV"/usr/share/kio/servicemenus/cinemosk-play-disc.desktop /usr/share/kio/servicemenus/cinemosk-play-disc.desktop
+# The disc guide (2 pages; source: the recipe's userpatches/docs/playing-discs.html), in each new account's Documents folder
+# like the Pure Audio guide. No decryption steps.
+install -Dm0644 -o root -g root "$OV"/usr/share/doc/pi-desktop/Playing-DVDs-and-Blu-rays.pdf /usr/share/doc/pi-desktop/Playing-DVDs-and-Blu-rays.pdf \
+	&& install -d -m0755 /etc/skel/Documents && ln -sfn /usr/share/doc/pi-desktop/Playing-DVDs-and-Blu-rays.pdf "/etc/skel/Documents/Playing DVDs and Blu-rays.pdf" \
+	&& log "Cinemosk: disc guide in ~/Documents" || warn "Cinemosk: disc guide missing from the overlay"
 update-mime-database /usr/share/mime 2>/dev/null || warn "Cinemosk: update-mime-database failed (VIDEO_TS.IFO double-click)"
 update-desktop-database -q /usr/share/applications 2>/dev/null || true
 gtk-update-icon-cache -q -f /usr/share/icons/hicolor 2>/dev/null || true
