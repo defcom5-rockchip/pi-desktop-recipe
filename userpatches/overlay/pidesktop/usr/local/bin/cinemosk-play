@@ -25,7 +25,7 @@ set -u
 DRY=0; MENU=1; args=()
 for a in "$@"; do case $a in --dry-run) DRY=1 ;; --no-menu) MENU=0 ;; *) args+=("$a") ;; esac; done   # anywhere on the line
 set -- "${args[@]}"
-[ $# -gt 0 ] || set -- --disc   # no arguments (the app-menu entry with no file): the disc in the drive
+[ $# -gt 0 ] || set -- --disc   # no arguments (started without a file or folder): the disc in the drive
 MAXDISCS=8
 DVDCSS_INSTALLER=/usr/local/sbin/pidesktop-install-app
 BDJ_JAVA=/usr/lib/jvm/java-21-openjdk-arm64
@@ -173,7 +173,7 @@ queue_drive(){ local dev=$1 kind c; kind=$(disc_kind "$dev")
            # Cinemosk with a bought Warner Blu-ray: BD-J pop-up menu, scene selection, chapter jump.
            local root; root=$(bd_root "$dev")
            if [ -n "$root" ] && [ -d "$root/AACS" ] && ! bd_can_decrypt; then
-             tell "This Blu-ray is encrypted, as bought Blu-rays are, and Plaid Pi cannot decrypt it. Home-made Blu-rays play."; return 1; fi
+             tell "This Blu-ray is encrypted, as bought Blu-rays are, and Plaid Pi cannot decrypt it."; return 1; fi
            if [ -z "$root" ]; then root=$dev; [ $DRY = 1 ] && WOULD_MOUNT=1; fi   # not mounted: the drive itself (a real run mounts it)
            BDREGION=$(bd_region)
            if [ $MENU = 1 ] && { ! bdj_module || bdj_ready; }; then bdj_ready && export JAVA_HOME=$BDJ_JAVA; items+=("bd://menu/$root")
