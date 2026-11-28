@@ -1,0 +1,11 @@
+# Plaid Pi: Armbian's "agentic desktop" (Armbian Hyprland: an Omarchy-based Hyprland shell with an AI-agent panel and its
+# companion packages, armbian/external #29, merged 2026-11-06) and the coding-agent CLIs Armbian publishes for every release
+# for that panel (claude-code, codex, grok-cli: armbian/external #30) never come from apt.armbian.com. Plaid Pi ships none
+# of them; anyone who wants one gets it from its maker.
+# Armbian's claude-code mirrors Anthropic's repository with the same version strings. For a version both carry, this -1
+# blocks it from both, so someone who adds Anthropic's repository gets Anthropic's newest version that Armbian does not
+# mirror (measured 2026-11-28: 2.1.325-1 while Armbian had 2.1.326-1), downloaded from Anthropic. A record giving
+# Anthropic's origin priority first would unblock the shared version but let apt download it from Armbian's mirror.
+Package: claude-code codex grok-cli armbian-hyprland-shell* omarchy-* hyprland* quickshell* aether cliamp disktree gliff gpu-screen-recorder herdr hype mise monologue moonlight-qt omacalc omacut omasnap omawrite owe pinta signed tobi-try ttfx tzupdate ufw-docker usage fonts-ia-writer fonts-jetbrains-mono-nerd
+Pin: release o=Armbian
+Pin-Priority: -1
