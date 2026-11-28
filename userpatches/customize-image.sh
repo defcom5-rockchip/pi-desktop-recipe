@@ -135,8 +135,8 @@ cat > /etc/systemd/user/psd-resync.service.d/10-pidesktop-keep-overlays.conf <<-
 U
 log "psd: user@ stop timeout 60 s + psd-resync KillMode=process (RAM profiles survive reboot)"
 if ls "$OV"/debs/pipewire/*.deb >/dev/null 2>&1; then
-	# PipeWire 1.6.10 + WirePlumber 0.5.18 (upstream 1.6.10 on Debian's 1.6.9-2 packaging + Debian's 0.5.18-1, rebuilt for
-	# resolute arm64 as ~pd55; 5.0 shipped 1.6.9/0.5.17 ~pd31) — ABI-compatible bugfix bump over Ubuntu's 1.6.2/0.5.13
+	# PipeWire 1.6.12 + WirePlumber 0.5.18 (upstream 1.6.12 on Debian's 1.6.9-2 packaging as ~pd66 + Debian's 0.5.18-1 as ~pd55,
+	# rebuilt for resolute arm64; 6.5 shipped 1.6.10 ~pd55, 5.0 shipped 1.6.9/0.5.17 ~pd31) — ABI-compatible bugfix bump over Ubuntu's 1.6.2/0.5.13
 	apt-get install -y -qq --allow-downgrades "$OV"/debs/pipewire/*.deb >/dev/null \
 		&& log "pipewire/wireplumber from overlay: $(dpkg-query -W -f='${Version}' pipewire) / $(dpkg-query -W -f='${Version}' wireplumber)" \
 		|| warn "overlay pipewire debs failed to install — image stays on stock $(dpkg-query -W -f='${Version}' pipewire)"
@@ -1037,13 +1037,13 @@ _left=$(find /etc/chromium/policies /etc/opt/chrome/policies -type f 2>/dev/null
 install_gst_overlay
 _mixed=$(dpkg-query -W -f='${Package} ${Version}\n' 'gstreamer1.0-*' 'libgst*' 'gir1.2-gst*' 2>/dev/null | awk '$2 ~ /^1\.28\.2/ {print $1}' | tr '\n' ' ')
 [[ -z $_mixed ]] && log "GStreamer: one version throughout ($(dpkg-query -W -f='${Version}' libgstreamer1.0-0))" || warn "GStreamer: still at 1.28.2 next to 1.28.9: $_mixed"
-# Ubuntu's pipewire-libcamera is an empty transitional package (Depends: libspa-0.2-libcamera). Our ~pd55 libspa-0.2-libcamera
-# Provides it and owns the plugin, so the stray only shows up as "1.6.2 beside 1.6.10" in the first-boot check: purge it when
+# Ubuntu's pipewire-libcamera is an empty transitional package (Depends: libspa-0.2-libcamera). Our ~pd66 libspa-0.2-libcamera
+# Provides it and owns the plugin, so the stray only shows up as "1.6.2 beside 1.6.12" in the first-boot check: purge it when
 # it holds no files of its own and nothing else would go with it (checked 2026-11-14 on the 5 Plus: only itself).
 if dpkg -s pipewire-libcamera >/dev/null 2>&1 && ! dpkg -s pipewire-libcamera 2>/dev/null | grep -q "^Version: .*~pd"; then
 	_own=$(dpkg -L pipewire-libcamera 2>/dev/null | grep -v -E '^/\.?$|^/usr$|^/usr/share$|^/usr/share/doc(/|$)' | wc -l)
 	_rm=$(apt-get -s purge pipewire-libcamera 2>/dev/null | grep -c -E '^(Remv|Purg) ')
-	if [[ $_own -eq 0 && $_rm -eq 1 ]]; then apt-get purge -y -qq pipewire-libcamera >/dev/null && log "PipeWire: Ubuntu's empty pipewire-libcamera purged (libspa-0.2-libcamera ~pd55 provides it)"
+	if [[ $_own -eq 0 && $_rm -eq 1 ]]; then apt-get purge -y -qq pipewire-libcamera >/dev/null && log "PipeWire: Ubuntu's empty pipewire-libcamera purged (libspa-0.2-libcamera ~pd66 provides it)"
 	else warn "PipeWire: pipewire-libcamera kept ($_own own files, purge would remove $_rm packages)"; fi
 fi
 # (6) Plaid terminal greeting: fastfetch with the tartan pi logo on interactive shells
