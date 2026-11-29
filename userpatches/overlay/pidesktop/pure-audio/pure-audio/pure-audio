@@ -15,7 +15,7 @@ MARK="# pure-audio music share (written by: pure-audio share)"
 # read-only, so "soft" is safe: a NAS that stops answering gives the player an error it can
 # report (and pause on) instead of a read that hangs for ever. automount + nofail: the board
 # boots without the NAS, and the share mounts the first time the music is read.
-NFSOPTS="ro,soft,timeo=150,retrans=3,_netdev,nofail,x-systemd.automount,x-systemd.mount-timeout=30"
+NFSOPTS="ro,nosuid,nodev,noexec,soft,timeo=150,retrans=3,_netdev,nofail,x-systemd.automount,x-systemd.mount-timeout=30"
 fstab_escape(){ local s=$1; s=${s//\\/\\134}; s=${s// /\\040}; s=${s//$'\t'/\\011}; printf '%s' "$s"; }
 atomic_write(){ # FILE: stdin replaces FILE in one rename, keeping its mode and owner
   local f=$1 tmp; tmp=$(mktemp "$f.XXXXXX") || return 1
@@ -56,7 +56,7 @@ share_hint(){ # mount.nfs's message -> what to check
       echo "Enable NFS service ticked." ;;
   esac
 }
-port(){ sed -n 's/^PA_PORT=//p' /etc/default/pure-audio 2>/dev/null || echo 8930; }
+port(){ local p; p=$(sed -n 's/^PA_PORT=\([0-9]*\).*/\1/p' /etc/default/pure-audio 2>/dev/null | tail -n 1); echo "${p:-8930}"; }
 addr(){ ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="src") print $(i+1)}'; }
 ask(){
   local msg="Switch to Pure Audio? The desktop will close. Control the music from your phone at http://$(addr):$(port)/"
@@ -185,6 +185,7 @@ case "${1:-status}" in
         [[ $server =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] || { echo "\"$server\" is not a NAS name or address"; exit 2; }
         [[ $path == /* && $path != *[[:cntrl:]]* && $path != *\\* ]] || { echo "\"$path\" is not a folder path such as /volume1/Music"; exit 2; }
         [ "$path" = / ] || path=${path%/}
+        [[ ${3:-} != *[[:cntrl:]]* ]] || { echo "the name must be one line of plain text"; exit 2; }
         name=$(share_name "${3:-$(basename "$path")}")
         [ -n "$name" ] || name=Music
         mp=$NFSDIR/$name; emp=$(fstab_escape "$mp"); esrc=$(fstab_escape "$server:$path")
@@ -198,7 +199,7 @@ case "${1:-status}" in
         fi
         # try it by hand first, so a wrong address or a missing NAS rule is reported now
         mkdir -p "$mp"
-        err=$(timeout 45 mount -t nfs -o "ro,soft,timeo=150,retrans=3" "$server:$path" "$mp" 2>&1); rc=$?
+        err=$(timeout 45 mount -t nfs -o "ro,nosuid,nodev,noexec,soft,timeo=150,retrans=3" "$server:$path" "$mp" 2>&1); rc=$?
         if [ $rc -ne 0 ]; then
           [ $rc -eq 124 ] && err="no answer within 45 s"
           echo "Could not open $server:$path over NFS${err:+: $err}"; share_hint "$err"

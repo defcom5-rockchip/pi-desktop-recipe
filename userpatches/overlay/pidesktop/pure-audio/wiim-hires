@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""wiim-hires — bit-perfect local/SMB hi-res audio to a WiiM over Ethernet.
+"""wiim-hires — local/SMB hi-res audio files to a WiiM over Ethernet, unconverted.
 
 The WiiM pulls raw files over HTTP and decodes on its own DAC (up to 24/192)
 — the lossless path Bluetooth can't do. No media server, no transcoding.
@@ -102,8 +102,11 @@ def find_wiim(timeout=2.0):
             if not m or host in seen:
                 continue
             seen.add(host)
+            loc = m.group(1).decode("ascii", "replace")
+            if urllib.parse.urlparse(loc).scheme != "http" or urllib.parse.urlparse(loc).hostname != host:
+                continue                        # a description only from the device that answered
             try:
-                with urllib.request.urlopen(m.group(1).decode(), timeout=2) as r:
+                with urllib.request.urlopen(loc, timeout=2) as r:
                     desc = r.read(65536).decode("utf-8", "replace")
             except (OSError, ValueError):
                 continue
@@ -124,10 +127,13 @@ def hexdec(s):
 
 def kill_server():
     try:
-        os.kill(int(open(PIDFILE).read()), signal.SIGTERM)
+        pid = int(open(PIDFILE).read())
         os.unlink(PIDFILE)
+        if b"--serve" not in open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0"):
+            return False                        # the PID is someone else's by now
+        os.kill(pid, signal.SIGTERM)
         return True
-    except (FileNotFoundError, ValueError, ProcessLookupError):
+    except (FileNotFoundError, ValueError, ProcessLookupError, PermissionError):
         return False
 
 def status():
@@ -369,11 +375,13 @@ def folder_art(d):
     try:
         for e in os.scandir(d):
             ext = os.path.splitext(e.name)[1].lower()
-            if e.is_file() and ext in (".jpg", ".jpeg", ".png"):
+            # follow_symlinks=False: a link named cover.jpg must not serve what it points to
+            if e.is_file(follow_symlinks=False) and ext in (".jpg", ".jpeg", ".png"):
                 imgs[e.name.lower()] = e.path
-            elif e.is_dir() and e.name.lower() in ("artwork", "art", "covers", "scans"):
+            elif e.is_dir(follow_symlinks=False) and e.name.lower() in ("artwork", "art", "covers", "scans"):
                 for s in os.scandir(e.path):
-                    if os.path.splitext(s.name)[1].lower() in (".jpg", ".jpeg", ".png"):
+                    if (s.is_file(follow_symlinks=False)
+                            and os.path.splitext(s.name)[1].lower() in (".jpg", ".jpeg", ".png")):
                         imgs.setdefault("zz-sub-" + s.name.lower(), s.path)
     except OSError:
         return None
@@ -465,6 +473,47 @@ def hw_params(dev):
     return {"format": kv.get("format", ""), "rate": int(kv.get("rate", "0").split()[0] or 0),
             "channels": int(kv.get("channels", 0) or 0)}
 
+MIX_NAMES = re.compile(r"^(PCM|Master|Speaker|Headphone|Headset|Line Out|Front|Digital|DAC|Playback|Output)\b", re.I)
+
+def mixer_note(txt):
+    """From `amixer scontents`: a reason the DAC's own mixer changes the level, or None. Only the
+    output controls a USB DAC usually has (MIX_NAMES): a volume below its top, or a mute."""
+    for blk in re.split(r"(?m)^(?=Simple mixer control )", txt):
+        m = re.match(r"Simple mixer control '([^']*)'", blk)
+        caps = re.search(r"(?m)^\s*Capabilities:(.*)$", blk)
+        if not m or not caps or not MIX_NAMES.match(m.group(1)):
+            continue
+        caps = caps.group(1).split()
+        vals = [l for l in blk.splitlines()
+                if re.match(r"\s+[A-Za-z][A-Za-z ]*:.*\[", l) and "Capture" not in l]
+        if any(c.startswith(("pswitch", "switch")) for c in caps) and any("[off]" in l for l in vals):
+            return f"muted on the DAC (its {m.group(1)} switch is off)"
+        if any(c.startswith(("pvolume", "volume")) for c in caps):
+            pct = [int(x) for l in vals for x in re.findall(r"\[(\d+)%\]", l)]
+            if pct and min(pct) < 100:
+                return f"the DAC's own volume ({m.group(1)}) is at {min(pct)} %"
+    return None
+
+_MIX = {"t": 0.0, "dev": None, "note": None}
+
+def dac_mixer_note(dev):
+    """mixer_note() for the DAC, read with amixer at most every 3 s. None also when amixer is
+    not installed: then the DAC's mixer is simply not judged."""
+    now = time.monotonic()
+    if _MIX["dev"] == dev and now - _MIX["t"] < 3:
+        return _MIX["note"]
+    note = None
+    m = DAC_SPEC_RE.fullmatch(dev or "")
+    c = asound_cards().get(m.group(1)) if m else None
+    if c and shutil.which("amixer"):
+        try:
+            note = mixer_note(subprocess.run(["amixer", "-c", str(c[0]), "scontents"],
+                                             capture_output=True, text=True, timeout=5).stdout)
+        except (OSError, subprocess.SubprocessError):
+            note = None
+    _MIX.update(t=now, dev=dev, note=note)
+    return note
+
 HW_BITS = {"S16_LE": 16, "S24_3LE": 24, "S24_LE": 24, "S32_LE": 32, "S16_BE": 16,
            "S24_3BE": 24, "S32_BE": 32}
 
@@ -522,6 +571,9 @@ def bp_verdict(track, ip, hw, ms=None):
     return True, "bit-perfect"
 
 class MpvError(OSError):
+    pass
+
+class NoDac(MpvError):
     pass
 
 class MpvOut:
@@ -732,7 +784,7 @@ class MpvOut:
             return self.arm_next(uri)
         dev = self.device(sticky=sticky and bool(self.dev))
         if not dev:
-            raise MpvError("no USB DAC connected")
+            raise NoDac("no USB DAC connected")
         with self.txn:
             self.dev = dev
             self.cmd("set_property", "audio-device", "alsa/" + dev)
@@ -963,6 +1015,12 @@ def run_web(root):
     STAGE_AHEAD = 4                     # current + next 3 tracks in RAM (within the budget)
     NEXT = {"gen": 0}                   # bumps on every queue move; stale next-arming threads drop out
     LOCAL = {"warn": "", "retries": 0}
+    PICK = {"gen": -1, "i": -1}         # the pick that is waiting for its RAM copy (see pending())
+
+    def pending():
+        """Queue index of a pick still being copied to RAM while the old track plays on, else -1.
+        Call with QLOCK held."""
+        return PICK["i"] if QIDX < 0 and PICK["gen"] == NEXT["gen"] else -1
 
     def R():
         """The active renderer: Upnp (WiiM) or MpvOut (local DAC); same method surface."""
@@ -990,8 +1048,8 @@ def run_web(root):
 
     def safe_path(rel):
         # realpath, not normpath: a symlink inside the share must not lead out of it
-        p = os.path.realpath(os.path.join(ROOT_REAL, rel.lstrip("/")))
-        try:
+        try:                                # ValueError: a NUL in the name, or another drive
+            p = os.path.realpath(os.path.join(ROOT_REAL, str(rel).lstrip("/")))
             return p if os.path.commonpath([ROOT_REAL, p]) == ROOT_REAL else None
         except ValueError:
             return None
@@ -1024,8 +1082,9 @@ def run_web(root):
         q = []
         for rel in rels:
             p = safe_path(rel)
-            if not p or not os.path.isfile(p):
-                continue
+            if (not p or not os.path.isfile(p)
+                    or os.path.splitext(p)[1].lower() not in AUDIO_EXTS):
+                continue                        # audio only: mpv would follow a playlist anywhere
             t = read_tags(p)
             name = os.path.splitext(os.path.basename(p))[0]
             q.append({"path": rel, "title": t.get("title", name),
@@ -1077,7 +1136,8 @@ def run_web(root):
 
     TRANSPORT = threading.RLock()       # one queue decision at a time: play_index, arming the
                                         # next track, the watcher's advance/resume, stop, output
-    W = {"last_rel": 0, "stopped": 0}   # watcher state that play_index resets
+    W = {"last_rel": 0, "stopped": 0,   # watcher state that play_index resets
+         "gen": 0}                      # the queue generation the watcher's current tick looked at
 
     def set_next(i, gen):
         """Hand the renderer the following track so it prefetches / advances gaplessly.
@@ -1123,21 +1183,27 @@ def run_web(root):
         except OSError:
             pass
 
-    def play_index(i, start=0, resume=False):
+    def play_index(i, start=0, resume=False, if_gen=None):
         """Start queue entry i. Returns False when a newer action (Stop, another pick, an
-        output switch) superseded this one while it waited for the RAM copy."""
+        output switch) superseded this one while it waited for the RAM copy.
+        if_gen: the watcher's calls pass the generation they looked at; if the queue has moved
+        on since (a pick, Stop), they do nothing."""
         global QIDX
         with TRANSPORT:
             with QLOCK:
+                if if_gen is not None and NEXT["gen"] != if_gen:
+                    return False
                 if not 0 <= i < len(QUEUE):
                     raise IndexError(i)
                 t = QUEUE[i]
                 NEXT["gen"] += 1
                 gen = NEXT["gen"]
+            nodac = False
             r = R()
             local = isinstance(r, MpvOut)
             if local:
                 stage_window(i)
+                PICK.update(gen=gen, i=i)
         if local:
             st = stager()
             if st:                              # no lock held here: Stop can cancel us
@@ -1157,16 +1223,27 @@ def run_web(root):
                                 t[k] = fresh[k]
                         t["float"] = bool(fresh.get("float"))
                 r.take_end()                    # forget end events from before this track
-                r.set_uri(track_uri(t), start=start, sticky=resume)
+                try:
+                    r.set_uri(track_uri(t), start=start, sticky=resume)
+                except NoDac:
+                    nodac = True                # keep the pick: the watcher starts it when the DAC is back
+                    try:
+                        r.stop()                # the old track cannot play either; left loaded, the
+                    except OSError:             # watcher would take it for another source and give up
+                        pass
             else:
                 r.set_uri(upnp_url(t["path"]), track_didl(t))
-            r.play()
+            if not nodac:
+                r.play()
             with QLOCK:
                 QIDX = i
             W["last_rel"], W["stopped"] = start, 0
             LOCAL.pop("paused_at", None)
+            if nodac:
+                LOCAL["warn"] = "No USB DAC connected - the music starts when it is back"
         qsave()
-        threading.Thread(target=set_next, args=(i + 1, gen), daemon=True).start()
+        if not nodac:
+            threading.Thread(target=set_next, args=(i + 1, gen), daemon=True).start()
         return True
 
     def our_index(uri):
@@ -1319,15 +1396,27 @@ def run_web(root):
             QIDX = saved.get("qindex", -1) if OUT["mode"] == "wiim" else -1
     threading.Thread(target=scanner, daemon=True).start()
 
-    def end_queue(warn=""):
+    def end_queue(warn="", if_gen=None):
         global QIDX
         with TRANSPORT:
             with QLOCK:
+                if if_gen is not None and NEXT["gen"] != if_gen:
+                    return                      # the queue moved on: not this caller's to end
                 QIDX = -1
                 NEXT["gen"] += 1
             if warn:
                 LOCAL["warn"] = warn
         qsave()
+
+    # The watcher looks at the queue, asks mpv a few things with no lock held, then acts. A pick
+    # or Stop can land in between: these two do nothing when the generation the tick read (W["gen"])
+    # is no longer current. Without it a tick in flight ended the new queue and cancelled the pick
+    # (1 of 260 picks in a review test, 2026-11-28).
+    def play_index_w(i, **kw):
+        return play_index(i, if_gen=W["gen"], **kw)
+
+    def end_queue_w(warn=""):
+        end_queue(warn, if_gen=W["gen"])
 
     def local_stopped(i, n, r):
         """mpv went idle while queue entry i was current: decide from mpv's end-file reason."""
@@ -1335,13 +1424,16 @@ def run_web(root):
         e = r.take_end()
         reason = e["reason"] if e else None
         k = our_index(e.get("path")) if e and e.get("path") else -1
+        if k >= 0 and k != i and reason in ("stop", "quit", "redirect"):
+            e, reason, k = None, None, -1       # the event of an earlier replace, not this track's end
         if k >= 0 and k != i:                   # it was the armed next track that ended/failed:
             with TRANSPORT:                     # the queue had moved on to it
                 with QLOCK:
-                    if QIDX != i:
+                    if QIDX != i or NEXT["gen"] != W["gen"]:
                         return
                     QIDX = k
                     NEXT["gen"] += 1
+                    W["gen"] = NEXT["gen"]
             i, W["last_rel"] = k, 0
             qsave()
         if LOCAL.pop("lost_stop", False):
@@ -1357,9 +1449,9 @@ def run_web(root):
         if reason == "eof":                     # the track ended; the next one was not armed
             LOCAL["retries"] = 0
             if i + 1 < n:
-                play_index(i + 1)
+                play_index_w(i + 1)
             else:
-                end_queue()
+                end_queue_w()
             return
         if reason in ("stop", "quit", "redirect"):
             return                              # our own stop/replace; the user's sets QIDX=-1
@@ -1375,34 +1467,35 @@ def run_web(root):
             if LOCAL["retries"] < 2:            # the DAC refused, nobody holds it: retry, then stop
                 LOCAL["retries"] += 1
                 LOCAL["resume_at"] = W["last_rel"]
-                play_index(i, start=max(0, W["last_rel"] - 1), resume=True)
+                play_index_w(i, start=max(0, W["last_rel"] - 1), resume=True)
             else:
                 LOCAL["retries"] = 0
-                end_queue("The DAC could not be opened - check it and press play")
+                end_queue_w("The DAC could not be opened - check it and press play")
             return
         with QLOCK:
             t = QUEUE[i] if i < len(QUEUE) else {}
         src = safe_path(t.get("path", "")) if t else None
         if not src or not os.path.exists(src):  # NAS down, file renamed: pause, don't skip
             LOCAL["paused_at"] = (i, W["last_rel"])
-            end_queue("Music source unreachable - paused; press play to retry")
+            end_queue_w("Music source unreachable - paused; press play to retry")
             return
         if LOCAL["retries"] < 2:
             LOCAL["retries"] += 1
             LOCAL["resume_at"] = W["last_rel"]
-            play_index(i, start=max(0, W["last_rel"] - 1), resume=True)
+            play_index_w(i, start=max(0, W["last_rel"] - 1), resume=True)
             return
         LOCAL["retries"] = 0                    # this file will not play
         if i + 1 < n:
             LOCAL["warn"] = f"Skipped a track that would not play: {t.get('title', '')}"
-            play_index(i + 1)
+            play_index_w(i + 1)
         else:
-            end_queue(f"A track would not play: {t.get('title', '')}")
+            end_queue_w(f"A track would not play: {t.get('title', '')}")
 
     def watch_once():
         global QIDX
         with QLOCK:
             i, n = QIDX, len(QUEUE)
+            W["gen"] = NEXT["gen"]
         if i < 0 or not n:
             W["stopped"] = 0
             return
@@ -1411,16 +1504,16 @@ def run_web(root):
         pos, tstate = r.position(), r.state()
         j = our_index(pos["uri"])
         if pos["uri"] and j < 0:
-            end_queue()                         # another source took the device: stand down
+            end_queue_w()                         # another source took the device: stand down
             return
         if j >= 0 and j != i:                   # the device advanced on its own (gapless)
             with TRANSPORT:
                 with QLOCK:
-                    if QIDX != i:
+                    if QIDX != i or NEXT["gen"] != W["gen"]:
                         return                  # a user action got there first
                     QIDX = j
                     NEXT["gen"] += 1
-                    gen = NEXT["gen"]
+                    gen = W["gen"] = NEXT["gen"]
                 stage_window(j)
             qsave()
             W["last_rel"], W["stopped"] = pos["rel"], 0
@@ -1438,9 +1531,9 @@ def run_web(root):
                 dur = pos["dur"] or qdur
                 W["stopped"] = 0
                 if dur and W["last_rel"] >= dur - 5 and i + 1 < n:
-                    play_index(i + 1)
+                    play_index_w(i + 1)
                 else:
-                    end_queue()                 # user stop, or end of queue
+                    end_queue_w()                 # user stop, or end of queue
             return
         W["stopped"] = 0
         if local and tstate == "PLAYING":
@@ -1482,6 +1575,10 @@ def run_web(root):
             # keep the stream hot: no Nagle + a fat send buffer
             self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4 << 20)
+
+        def handle_one_request(self):
+            self.connection.settimeout(30)      # a connection that sends no request is closed
+            super().handle_one_request()
 
         def log_message(self, fmt, *a):
             first = str(a[0] if a else "")
@@ -1575,17 +1672,30 @@ def run_web(root):
             if origin and urllib.parse.urlparse(origin).netloc.lower() != \
                     (self.headers.get("Host") or "").strip().lower():
                 self._json({"error": "cross-origin request refused"}, 403); return
-            n = int(self.headers.get("Content-Length") or 0)
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                n = -1
+            if n < 0:
+                self._json({"error": "bad Content-Length"}, 400); return
+            if n > 4 << 20:                     # the largest real body is a queue of track paths
+                self.close_connection = True
+                self._json({"error": "request too large"}, 413); return
             try:
                 body = json.loads(self.rfile.read(n) or b"{}")
             except ValueError:
                 self._json({"error": "bad json"}, 400); return
+            if not isinstance(body, dict):
+                self._json({"error": "bad request"}, 400); return
             try:
                 if self.path == "/api/queue":
-                    q = build_queue(body.get("tracks", []))
+                    tracks, idx = body.get("tracks", []), int(body.get("index", 0))
+                    if not isinstance(tracks, list) or idx < 0:
+                        self._json({"error": "bad request"}, 400); return
+                    q = build_queue(tracks)
                     if not q:
                         self._json({"error": "no playable tracks"}, 400); return
-                    play_index(min(int(body.get("index", 0)), len(q) - 1))
+                    play_index(min(idx, len(q) - 1))
                     self._json({"ok": "OK", "queue": q})
                 elif self.path == "/api/control":
                     self._control(body)
@@ -1628,6 +1738,8 @@ def run_web(root):
                     self.send_error(404)
             except IndexError:
                 self._json({"error": "bad index"}, 400)
+            except (ValueError, TypeError, KeyError, AttributeError):
+                self._json({"error": "bad request"}, 400)
             except OSError as e:
                 who = OUT["mode"] == "local" and "USB DAC output" or "WiiM unreachable"
                 self._json({"error": f"{who}: {e}"}, 502)
@@ -1656,10 +1768,13 @@ def run_web(root):
             cmd, val = body.get("cmd"), body.get("val")
             with QLOCK:
                 i, n = QIDX, len(QUEUE)
+                pend = pending()                # a pick is loading: the old track still plays
             if cmd == "pause":
                 self._json({"ok": R().pause()})
             elif cmd == "resume":
-                if i < 0 and n and OUT["mode"] == "local":
+                if pend >= 0:
+                    self._json({"ok": R().play()})      # unpause; the pick starts when it is loaded
+                elif i < 0 and n and OUT["mode"] == "local":
                     pi, prel = LOCAL.get("paused_at") or (0, 0)   # after a NAS outage: same spot
                     LOCAL["warn"] = ""
                     play_index(min(pi, n - 1), start=max(0, prel - 1)); self._json({"ok": "OK"})
@@ -1675,6 +1790,8 @@ def run_web(root):
                 qsave()
                 self._json({"ok": res})
             elif cmd == "next":
+                if pend >= 0:
+                    i = pend                    # next after the track that is loading
                 if 0 <= i and i + 1 < n:
                     play_index(i + 1); self._json({"ok": "OK"})
                 else:
@@ -1684,7 +1801,9 @@ def run_web(root):
                     rel = R().position()["rel"]
                 except OSError:
                     rel = 0
-                if rel > 5 or i <= 0:
+                if pend >= 0:
+                    play_index(max(pend - 1, 0)); self._json({"ok": "OK"})
+                elif rel > 5 or i <= 0:
                     R().seek(0); self._json({"ok": "OK"})   # restart current track
                 else:
                     play_index(i - 1); self._json({"ok": "OK"})
@@ -1710,7 +1829,7 @@ def run_web(root):
                 entries = sorted(os.scandir(p), key=lambda e: e.name.lower())
             except OSError as e:
                 self._json({"error": str(e)}, 500); return
-            relbase = os.path.relpath(p, ROOT)
+            relbase = os.path.relpath(p, ROOT_REAL)
             relbase = "" if relbase == "." else relbase
             for e in entries:
                 if e.name.startswith(".") or e.name in ("#recycle", "#snapshot", "@eaDir"):
@@ -1747,10 +1866,13 @@ def run_web(root):
             norm = lambda v: "" if str(v).lower() in ("unknow", "unknown", "none") else v
             with QLOCK:
                 q, i = list(QUEUE), QIDX
+                pend = pending()
             out = {"queue": q, "qindex": i, "status": "stop", "curpos": 0, "totlen": 0,
                    "vol": 0, "mute": False, "title": "", "artist": "", "album": "",
                    "sampleRate": "", "bitDepth": "", "bitRate": "",
                    "output": OUT["mode"], "outputs": outputs(), "pamode": PA_MODE}
+            if pend >= 0:
+                out["pending"] = pend           # the page shows "Loading <title>"
             if OUT["mode"] == "local":
                 self._status_local(out, q)
                 self._json(out); return
@@ -1831,6 +1953,10 @@ def run_web(root):
                       "mute": r.get("mute"), "speed": r.get("speed"), "af": r.get("af"),
                       "out": r.get("audio-out-params") or {}}
                 ok, note = bp_verdict(q[j], r.get("audio-params") or {}, hw, ms)
+                if ok:                          # nothing changed on the way out: and the DAC's own mixer?
+                    mn = dac_mixer_note(r.dev or dev)
+                    if mn:
+                        ok, note = False, mn
                 out["bitperfect"], out["bpnote"] = ok, note
             if LOCAL["warn"]:
                 out["warn"] = LOCAL["warn"]
@@ -1875,6 +2001,8 @@ def run_web(root):
             p = safe_path(rel)
             if not p or not os.path.isdir(p):
                 self.send_error(404); return
+            rel = os.path.relpath(p, ROOT_REAL)     # one spelling per folder ("A/." = "A")
+            rel = "" if rel == "." else rel
             with QLOCK:
                 entry = LIB["albums"].get(rel, {})
             key = hashlib.sha1(f"{ROOT}\0{rel}\0{entry.get('mtime', 0)}".encode()).hexdigest()
@@ -1899,6 +2027,10 @@ def run_web(root):
                     try:
                         with open(fp, "wb") as f:
                             f.write(data)
+                        old = sorted(os.scandir(THUMBDIR), key=lambda e: e.stat().st_mtime)
+                        if len(old) > 4000:         # bounded: drop the oldest 500
+                            for e in old[:500]:
+                                os.unlink(e.path)
                     except OSError:
                         pass
             if data:
@@ -1913,7 +2045,7 @@ def run_web(root):
                 self.send_error(404)
 
         def _file(self, head=False):
-            rel = urllib.parse.unquote(self.path[len("/files/"):]).split("?")[0]
+            rel = urllib.parse.unquote(self.path[len("/files/"):].split("?")[0])
             path = safe_path(rel)
             if (not path or not os.path.isfile(path)) and rel.lower().endswith(".aiff"):
                 path = safe_path(rel[:-1])          # upnp_url() alias: .aif served as .aiff
@@ -1925,7 +2057,10 @@ def run_web(root):
             if m:
                 if m.group(1): start = int(m.group(1))
                 if m.group(2): end = min(int(m.group(2)), size - 1)
+            if start > end:
+                self.send_error(416); return
             mime = MIME.get(os.path.splitext(path)[1].lower(), "application/octet-stream")
+            self.connection.settimeout(None)    # a paused WiiM stops reading for as long as it likes
             self.send_response(206 if m else 200)
             self.send_header("Content-Type", mime)
             self.send_header("Accept-Ranges", "bytes")
@@ -1957,10 +2092,18 @@ def run_web(root):
             RENDER["local"].quit()
 
 # ---------------------------------------------------------------- one-shot CLI
-def run_serve_dir(d):
-    # legacy background mode used by `wiim-hires <file>`
+def run_serve_file(fname):
+    # background mode used by `wiim-hires <file>`: this one file, nothing else in its folder
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-    ROOT = os.path.abspath(d)
+    FILE = os.path.realpath(fname)
+    NAME = "/" + os.path.basename(fname)
+    def ip_host(h):                     # the WiiM is given http://<our IP>:port/...; a web page
+        h = (h or "").strip()           # doing DNS rebinding arrives with a name instead
+        host = h[1:h.find("]")] if h.startswith("[") else h.rsplit(":", 1)[0]
+        try:
+            ipaddress.ip_address(host); return True
+        except ValueError:
+            return False
     class H(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         def setup(self):
@@ -1970,14 +2113,17 @@ def run_serve_dir(d):
         def do_HEAD(self): self._serve(True)
         def do_GET(self): self._serve(False)
         def _serve(self, head):
-            path = os.path.normpath(os.path.join(ROOT, urllib.parse.unquote(self.path).lstrip("/")))
-            if not path.startswith(ROOT) or not os.path.isfile(path):
+            path = FILE
+            if (not ip_host(self.headers.get("Host"))
+                    or urllib.parse.unquote(self.path.split("?")[0]) != NAME or not os.path.isfile(path)):
                 self.send_error(404); return
             size = os.path.getsize(path); start, end = 0, size - 1
             m = re.match(r"bytes=(\d*)-(\d*)", self.headers.get("Range") or "")
             if m:
                 if m.group(1): start = int(m.group(1))
                 if m.group(2): end = min(int(m.group(2)), size - 1)
+            if start > end:
+                self.send_error(416); return
             self.send_response(206 if m else 200)
             self.send_header("Content-Type",
                              MIME.get(os.path.splitext(path)[1].lower(), "application/octet-stream"))
@@ -2003,7 +2149,7 @@ def run_push(fname):
         sys.exit(f"not a file: {f}")
     kill_server()
     os.makedirs(os.path.dirname(PIDFILE), exist_ok=True)
-    p = subprocess.Popen([sys.executable, os.path.abspath(__file__), "--serve", os.path.dirname(f)],
+    p = subprocess.Popen([sys.executable, os.path.abspath(__file__), "--serve", f],
                          start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     open(PIDFILE, "w").write(str(p.pid))
     url = f"http://{local_ip()}:{PORT}/{urllib.parse.quote(os.path.basename(f))}"
@@ -2329,8 +2475,8 @@ function renderArtists() {
 }
 
 function browse(path) {
-  api("/api/browse?path=" + encodeURIComponent(path)).then(d => {
-    if (d.error) return;
+  return api("/api/browse?path=" + encodeURIComponent(path)).then(d => {
+    if (d.error) return false;
     cwd = d.path; files = d.files; sel.clear(); crumbs();
     let html = "";
     for (const dir of d.dirs)
@@ -2353,7 +2499,8 @@ function browse(path) {
     });
     $("playFolder").disabled = !d.files.length;
     $("playSel").disabled = true;
-  });
+    return true;
+  }).catch(() => false);
 }
 
 function playQueue(tracks, index) {
@@ -2366,7 +2513,7 @@ $("playSel").onclick = () => playQueue([...sel].sort((a,b) => a-b).map(i => file
 $("selAll").onclick = () => { files.forEach((f,i) => sel.add(i));
   $("list").querySelectorAll("input").forEach(c => c.checked = true);
   $("playSel").disabled = !sel.size; };
-$("refresh").onclick = () => { browse(cwd); toast("folder read again"); };
+$("refresh").onclick = () => browse(cwd).then(ok => toast(ok ? "folder read again" : "could not read the folder"));
 $("selNone").onclick = () => { sel.clear();
   $("list").querySelectorAll("input").forEach(c => c.checked = false);
   $("playSel").disabled = true; };
@@ -2572,7 +2719,8 @@ function poll() {
     st = d;
     $("playpause").innerHTML = d.status === "play" ? "&#9208;" : "&#9654;";
     const i = d.qindex, t = i >= 0 && d.queue[i] ? d.queue[i] : null;
-    $("t").textContent = d.title || (t && t.title) || "—";
+    const pt = d.pending != null && d.queue[d.pending] ? d.queue[d.pending] : null;
+    $("t").textContent = d.title || (t && t.title) || (pt ? "Loading " + pt.title + "…" : "—");
     $("a").textContent = [d.artist, d.album].filter(Boolean).join(" — ");
     const q = [];
     if (t) q.push(t.path.split(".").pop().toUpperCase());
@@ -2622,7 +2770,7 @@ if __name__ == "__main__":
     ap.add_argument("--stage-mb", type=int)
     ap.add_argument("-h", "--help", action="store_true")
     args = ap.parse_args()
-    if args.wiim: WIIM = args.wiim
+    if args.wiim: WIIM = args.wiim; WIIM_SET = True
     if args.port: PORT = args.port
     if args.output: OUTPUT = args.output
     if args.dac: DAC = args.dac
@@ -2637,7 +2785,7 @@ if __name__ == "__main__":
     if args.help or not (args.web or args.serve or args.status or args.stop or args.file):
         print(__doc__)
     elif args.serve:
-        run_serve_dir(args.serve)
+        run_serve_file(args.serve)
     elif args.status:
         status()
     elif args.stop:

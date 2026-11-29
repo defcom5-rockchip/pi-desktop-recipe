@@ -5,6 +5,9 @@ PA_ROOT=/mnt/nfs
 PA_PORT=8930
 # DAC: auto = first USB audio device, or e.g. hw:CARD=XMC1,DEV=0
 PA_DAC=auto
+# A WiiM streamer's address: the page then offers "WiiM" as a second output, where the WiiM fetches and
+# plays the files itself over the network (not the USB path above). Empty = the USB DAC only.
+WIIM_IP=
 # RAM staging budget in MiB (0 = 40 % of RAM, at most 8 GiB). The staging RAM disk itself
 # is private to the service (set in pure-audio.service).
 PA_STAGE_MB=0

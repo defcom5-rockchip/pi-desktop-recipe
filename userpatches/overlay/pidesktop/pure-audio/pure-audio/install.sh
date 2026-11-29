@@ -9,7 +9,9 @@ if [ "${1:-}" = --remove ]; then
   rm -f /etc/systemd/system/pure-audio.target /etc/systemd/system/pure-audio{,-tune,-enter,-exit,-fan,-reboot,-poweroff}.service \
         /etc/polkit-1/rules.d/50-pure-audio.rules /usr/local/bin/pure-audio /usr/local/bin/pure-audio-player \
         /usr/local/share/applications/pure-audio.desktop
-  rm -rf /usr/local/lib/pure-audio /usr/local/share/doc/pure-audio /var/lib/pure-audio
+  # /usr/local/lib/pure-audio/src (an image's staged copy, with this installer and the licence) stays: it reinstalls
+  rm -f /usr/local/lib/pure-audio/tune; rmdir /usr/local/lib/pure-audio 2>/dev/null || true
+  rm -rf /usr/local/share/doc/pure-audio /var/lib/pure-audio
   systemctl daemon-reload; echo "Pure Audio removed (settings kept in /etc/default/pure-audio)"; exit 0
 fi
 U=${1:-${SUDO_USER:-}}
@@ -26,6 +28,7 @@ chmod 644 /etc/systemd/system/pure-audio.service /etc/polkit-1/rules.d/50-pure-a
 [ -f /etc/default/pure-audio ] || install -Dm644 "$D/pure-audio.default" /etc/default/pure-audio
 install -d -m755 /mnt/nfs   # the default music folder: the player starts (empty library) before any share is added
 grep -q '^PA_FAN_OFF=' /etc/default/pure-audio || sed -n '/^# Fan:/,/^PA_FAN_OFF_BELOW=/p' "$D/pure-audio.default" >> /etc/default/pure-audio
+grep -q '^WIIM_IP=' /etc/default/pure-audio || sed -n "/^# A WiiM streamer's address/,/^WIIM_IP=/p" "$D/pure-audio.default" >> /etc/default/pure-audio
 # older installs put the stage in /dev/shm (logind RemoveIPC wipes it): the service sets it now
 sed -i "/^PA_STAGE=\/dev\/shm\/pure-audio-stage$/d" /etc/default/pure-audio
 install -Dm644 "$D/pure-audio.desktop" /usr/local/share/applications/pure-audio.desktop

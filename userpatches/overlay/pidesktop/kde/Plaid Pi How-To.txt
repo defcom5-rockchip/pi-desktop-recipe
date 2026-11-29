@@ -120,8 +120,9 @@ for discs opened this way. DVD-Audio support is built into this mpv (dvda://).
 7. Pure Audio: music to your amplifier, bit-perfect
 ---------------------------------------------------
 Pure Audio closes the desktop and plays your music to a USB DAC (an
-amplifier's USB input, or a USB-to-optical adapter) exactly as it is in the
-file: no resampling and no volume change, from a copy in memory. You choose
+amplifier's USB input, or a USB-to-optical adapter) from a copy in memory,
+with no volume change and no resampling when the DAC takes the file's rate;
+the phone page says when something had to change. You choose
 and control the music from your phone. First add your NAS music folder
 (NFS), in a terminal:  pure-audio share NAS:/volume1/Music
 Then open Pure Audio in the Application Launcher: it shows the address to
