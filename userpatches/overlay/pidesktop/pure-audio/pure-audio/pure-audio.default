@@ -19,7 +19,7 @@ PA_CPU=7
 PA_WIFI_OFF=1
 PA_BT_OFF=1
 # Fan: off while in Pure Audio; back on when the SoC reaches PA_FAN_ON_AT (C, at most 74: the
-# kernel slows the CPU at 75), off again below PA_FAN_OFF_BELOW (C). 0 = leave the fan to the driver.
+# kernel slows the CPU at 85), off again below PA_FAN_OFF_BELOW (C). 0 = leave the fan to the driver.
 PA_FAN_OFF=1
 PA_FAN_ON_AT=70
 PA_FAN_OFF_BELOW=60

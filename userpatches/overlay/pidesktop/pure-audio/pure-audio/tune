@@ -151,7 +151,7 @@ stop(){
 
 # ---- fan: off while in Pure Audio, back on at PA_FAN_ON_AT (C), off again below PA_FAN_OFF_BELOW (C).
 # Rockchip's pwm-fan sets its own speed from the SoC temperature ("rockchip,temp-trips"); pwm1_enable=0
-# hard-disables it, so the guard is this loop. The kernel still slows the CPU at 75 C and stops at 115 C.
+# hard-disables it, so the guard is this loop. The kernel still slows the CPU at 85 C and powers off at 115 C.
 SYS=${PA_SYSROOT:-}/sys          # PA_SYSROOT: for tests on a fake /sys
 FANSTATE=${PA_SYSROOT:-}/run/pure-audio-fan.state
 fan_hwmon(){ local h n; for h in "$SYS"/class/hwmon/hwmon*; do read -r n 2>/dev/null < "$h/name" || continue
@@ -177,7 +177,7 @@ fan_guard(){
   [ "${PA_FAN_OFF:-0}" = 1 ] || { log "fan left alone (PA_FAN_OFF is not 1)"; return 0; }
   local h on=${PA_FAN_ON_AT:-70} below=${PA_FAN_OFF_BELOW:-60} t off=0
   case "$on$below" in *[!0-9]*|'') log "PA_FAN_ON_AT/PA_FAN_OFF_BELOW must be numbers: using 70/60"; on=70; below=60 ;; esac
-  [ "$on" -le 74 ] || { log "PA_FAN_ON_AT=$on is above the CPU slow-down point (75 C): using 74"; on=74; }
+  [ "$on" -le 74 ] || { log "PA_FAN_ON_AT=$on is too close to the CPU slow-down point (85 C): using 74"; on=74; }
   [ "$below" -lt "$on" ] || below=$((on - 10))
   h=$(fan_hwmon) || { log "no pwm fan here: nothing to do"; return 0; }
   read -r e < "$h/pwm1_enable"; echo "enable=$e" > "$FANSTATE"
