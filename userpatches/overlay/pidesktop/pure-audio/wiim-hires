@@ -50,6 +50,10 @@ def int_setting(name, default):
         return default
 
 WIIM = clean_setting(os.environ.get("WIIM_IP", ""))
+# In Pure Audio the music goes to the USB DAC. The network WiiM output (the WiiM fetches and plays
+# the files itself) is offered there only when WIIM_IP is set: someone whose USB-to-optical adapter
+# feeds a WiiM read "WiiM" as that cable, pressed it, and the music stopped (2026-11-28).
+WIIM_SET = bool(WIIM)
 PORT = int_setting("WIIM_HIRES_PORT", 8930)
 OUTPUT = clean_setting(os.environ.get("PA_OUTPUT", "wiim")) or "wiim"
 if OUTPUT not in ("wiim", "local"):
@@ -977,8 +981,10 @@ def run_web(root):
 
     def outputs():
         dev = dac_device(DAC)
-        return [{"id": "wiim", "name": "WiiM"},
-                {"id": "local", "name": dac_name(dev) or "USB DAC", "present": bool(dev)}]
+        local = {"id": "local", "name": dac_name(dev) or "USB DAC", "present": bool(dev)}
+        if PA_MODE and not WIIM_SET:
+            return [local]
+        return [{"id": "wiim", "name": "WiiM"}, local]
 
     ROOT_REAL = os.path.realpath(ROOT)
 
@@ -1014,6 +1020,7 @@ def run_web(root):
         return u + "f" if rel.lower().endswith(".aif") else u
 
     def build_queue(rels):
+        global QIDX
         q = []
         for rel in rels:
             p = safe_path(rel)
@@ -1026,8 +1033,17 @@ def run_web(root):
                       "duration": t.get("duration", 0),
                       "rate": t.get("rate"), "bits": t.get("bits"),
                       "float": bool(t.get("float"))})
+        if not q:
+            return q                            # nothing playable: the current queue stays
+        # The new pick (play_index) may wait for its RAM copy while the old track plays on. Until it
+        # starts, nothing in the new queue is current: QIDX = -1, so the watcher leaves the old track
+        # alone. With the old index kept, it found the old track missing from the new queue, took it
+        # for "another source took the device" and ended the queue, which cancelled the new pick: the
+        # old track played on untitled and the album never started (192 kHz album, 2026-11-28).
         with QLOCK:
             QUEUE[:] = q
+            QIDX = -1
+            NEXT["gen"] += 1                    # an older set_next must not arm from the new queue
         qsave()
         return q
 
@@ -1618,7 +1634,7 @@ def run_web(root):
 
         def _output(self, out):
             global QIDX
-            if out not in ("wiim", "local"):
+            if out not in [o["id"] for o in outputs()]:
                 self._json({"error": "unknown output"}, 400); return
             if out != OUT["mode"]:
                 with TRANSPORT:                 # a play_index waiting for RAM sees gen move on
@@ -2035,6 +2051,9 @@ header h1 b { color:var(--acc); }
         font-size:12px; }
 .outb.on { background:var(--acc); color:#fff; font-weight:600; }
 .outb.gone { text-decoration:line-through; }
+.outl { padding:4px 10px; font-size:12px; color:var(--fg); white-space:nowrap; overflow:hidden;
+        text-overflow:ellipsis; }
+.outl.gone { color:var(--dim); text-decoration:line-through; }
 #desk, #rb, #off { font-size:12px; padding:4px 10px; display:none; }
 main { flex:1; display:flex; min-height:0; }
 #browser { flex:3; overflow-y:auto; padding:10px 14px; }
@@ -2125,6 +2144,7 @@ input[type=range] { accent-color:var(--acc); width:100%; }
   #quality { margin-left:0; max-width:none; flex:0 1 auto; }
   #outsel { margin-left:auto; min-width:0; }
   .outb { max-width:34vw; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .outl { max-width:60vw; }
   #transport { flex-wrap:wrap; row-gap:6px; padding:8px 12px; gap:10px; }
   #np { flex:1; width:auto; }
   #seekwrap { flex-basis:100%; order:5; }
@@ -2153,6 +2173,7 @@ input[type=range] { accent-color:var(--acc); width:100%; }
         <button id="playSel" disabled>&#9654; Play selected</button>
         <button id="selAll">Select all</button>
         <button id="selNone">Clear</button>
+        <button id="refresh" title="Read this folder again, for files just added on the NAS">&#8635; Refresh</button>
       </div>
       <div id="list"></div>
     </div>
@@ -2345,6 +2366,7 @@ $("playSel").onclick = () => playQueue([...sel].sort((a,b) => a-b).map(i => file
 $("selAll").onclick = () => { files.forEach((f,i) => sel.add(i));
   $("list").querySelectorAll("input").forEach(c => c.checked = true);
   $("playSel").disabled = !sel.size; };
+$("refresh").onclick = () => { browse(cwd); toast("folder read again"); };
 $("selNone").onclick = () => { sel.clear();
   $("list").querySelectorAll("input").forEach(c => c.checked = false);
   $("playSel").disabled = true; };
@@ -2377,7 +2399,14 @@ function renderOutputs(d) {
   const key = JSON.stringify([d.outputs, d.output]);
   if (key === outKey) return;
   outKey = key;
-  $("outsel").innerHTML = (d.outputs || []).map(o =>
+  const outs = d.outputs || [];
+  if (outs.length === 1) {                // Pure Audio: one output, named, nothing to switch
+    const o = outs[0], gone = o.present === false;
+    $("outsel").innerHTML = '<span class="outl' + (gone ? " gone" : "") + '" title="' +
+      (gone ? "not connected" : "the music plays here") + '">Plays to: ' + esc(o.name) + "</span>";
+    return;
+  }
+  $("outsel").innerHTML = outs.map(o =>
     '<button class="outb' + (o.id === d.output ? " on" : "") +
     (o.present === false ? " gone" : "") + '" data-o="' + o.id + '" title="' +
     (o.present === false ? "not connected" : "play here") + '">' + esc(o.name) + "</button>").join("");
