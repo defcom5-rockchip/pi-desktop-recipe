@@ -19,6 +19,7 @@ RuntimeDirectoryMode=0700
 ExecStart=/usr/local/bin/pure-audio-player --web --root ${PA_ROOT} --port ${PA_PORT}
 # mpv (the audio path) runs SCHED_FIFO via PA_RTPRIO; the web app itself stays normal
 LimitRTPRIO=90
+LimitNOFILE=4096
 Nice=-5
 Restart=on-failure
 RestartSec=3

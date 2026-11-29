@@ -1,8 +1,10 @@
 # Pure Audio
 
-Headless music mode for the board. The desktop closes, the music plays bit-perfect
-to your USB DAC (or to the WiiM over the network), and you control it from your
-phone.
+Headless music mode for the board. The desktop closes, the music plays to your USB DAC as it is
+in the file (or, with a WiiM's address in the settings, to the WiiM over the network), and you
+control it from your phone. The page shows BIT-PERFECT while nothing on the board changes the
+samples, and says what does otherwise (a rate the DAC does not take, a lossy file, the DAC's own
+volume turned down). What the DAC or the cable does after that, it cannot see.
 
 ## Switch
 - **Into Pure Audio:** the **Pure Audio** entry in the app menu, or `pure-audio on`.
@@ -37,14 +39,16 @@ phone.
   cannot grab the DAC. All of it is put back when you leave.
 - Switching starts or stops only the desktop (no `systemctl isolate`), so other
   services keep running and the clock is never touched.
-- The control page answers only to the board's own address or name, accepts commands
-  only from itself, and serves nothing but the music under the music folder.
+- The control page has no login: anyone on your home network can open it, play, stop, restart
+  or shut the board down, and download the music. Use it on a network you trust. A web page you
+  visit cannot do those things through your browser (commands are accepted only from the page
+  itself, addressed to the board's own address or name), and it serves nothing but the music
+  under the music folder.
 
 ## Music over NFS
 `pure-audio share NAS:/volume1/Music` adds that NFS share, read-only, as a folder in the music
 folder `/mnt/nfs` (`/mnt/nfs/Music`; the folder keeps the share's own name). Add as many shares
-as you like; each one is a top-level source in the library, and the page can hide any of
-them. It tries each share first and says what to fix on the NAS if it fails. The mounts wait
+as you like; each one is a top-level source in the library. It tries each share first and says what to fix on the NAS if it fails. The mounts wait
 for first use, so the board boots fine with the NAS off. `pure-audio share` lists them;
 `pure-audio share remove NAME` (or `all`) takes them out again. Synology's own `#recycle`,
 `#snapshot` and `@eaDir` folders, which NFS shows and SMB hides, are left out of the library.
@@ -55,6 +59,6 @@ address, Read only, Squash "Map all users to admin", Security AUTH_SYS (shown as
 mount path to use is shown at the bottom of that tab, for example `/volume1/Music`.
 
 ## Settings
-`/etc/default/pure-audio`: music folder, port, DAC, RAM budget, core, radios, fan.
+`/etc/default/pure-audio`: music folder, port, DAC, WiiM address, RAM budget, core, radios, fan.
 Comments after a value are fine; a value that makes no sense is ignored and logged
 (`journalctl -u pure-audio`).

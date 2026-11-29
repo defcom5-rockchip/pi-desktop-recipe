@@ -2,7 +2,7 @@
 Type=Application
 Name=Pure Audio
 GenericName=Headless music mode
-Comment=Close the desktop and play music bit-perfect to your DAC, controlled from your phone
+Comment=Close the desktop and play music to your DAC as it is in the file, controlled from your phone
 Exec=pure-audio on --ask
 Icon=audio-headphones
 Categories=AudioVideo;Audio;Player;
