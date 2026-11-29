@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Plaid Pi <286489597+defcom5-rockchip@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 20:00:00 +0000
+Subject: [PATCH] arm64: dts: rockchip: orangepi-5-plus: a fan table that a
+ small fan can follow
+
+The table ran the fan at PWM 50 from 50 C and 100 from 55 C. A small 2-pin
+5 V fan on this board does not turn below about 60, and the board idles at
+51-57 C, so the fan stopped and started every few seconds, audibly.
+
+New table: 75 from 45 C (the lowest speed that fan holds, and quiet), 100 from
+60 C (the lowest it starts at by itself), 130 from 65 C, 180 from 68 C and 255
+from 70 C as before; 5 C of hysteresis, so the fan stops only below 40 C; and
+a kick-start of 150 for one second, because at 75 that fan does not start from
+a standstill. The CPU is slowed down at 85 C and the board powers off at 115 C,
+unchanged.
+
+Measured on one board with one fan: idle 49-53 C at PWM 75; eight threads of
+load 61-63 C at PWM 100.
+
+Assisted-by: LLM
+---
+ .../boot/dts/rockchip/rk3588-orangepi-5-plus.dts    | 13 ++++++++-----
+ 1 file changed, 8 insertions(+), 5 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/rockchip/rk3588-orangepi-5-plus.dts b/arch/arm64/boot/dts/rockchip/rk3588-orangepi-5-plus.dts
+index e591672d49fc3..4ff347b4692bb 100644
+--- a/arch/arm64/boot/dts/rockchip/rk3588-orangepi-5-plus.dts
++++ b/arch/arm64/boot/dts/rockchip/rk3588-orangepi-5-plus.dts
+@@ -71,14 +71,17 @@ fan: pwm-fan {
+ 		compatible = "pwm-fan";
+ 		#cooling-cells = <2>;
+ 		pwms = <&pwm3 0 50000 0>;
+-		cooling-levels = <0 50 100 150 200 255>;
++		cooling-levels = <0 75 100 130 180 255>;
+ 		rockchip,temp-trips = <
+-			50000   1
+-			55000   2
+-			60000   3
+-			65000   4
++			45000   1
++			60000   2
++			65000   3
++			68000   4
+ 			70000   5
+ 		>;
++		rockchip,temp-trips-hysteresis = <5000>;
++		rockchip,kickstart-pwm = <150>;
++		rockchip,kickstart-ms = <1000>;
+  
+ 		status = "okay";
+ 	};

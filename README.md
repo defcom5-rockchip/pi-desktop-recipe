@@ -164,10 +164,10 @@ package is ARM's proprietary driver as packaged by Rockchip and is not built fro
   changes in stable 6.1.189", `f3411423`, the 5.0–6.0 kernel, tag `pi-desktop-5.0`), then merged with upstream stable
   `v6.1.191` (merge commit `adcf1751`) plus one commit, "Adapt vendor drivers to interface changes in stable 6.1.191"
   (`ea135f2`). On top of it the framework applies Armbian's own vendor-kernel patch set
-  (`patch/kernel/rk35xx-vendor-6.1/`) and its driver step, then the 34 patches in
+  (`patch/kernel/rk35xx-vendor-6.1/`) and its driver step, then the 37 patches in
   `userpatches/kernel/rk35xx-vendor-6.1/`, with `userpatches/linux-rk35xx-vendor.config` and the hooks named
   above (the resulting `/boot/config` is in `kernel-config/`). The tags `pi-desktop-7.0` and `pi-desktop-6.5` are the bare base the framework
-  patches: the 34 patches live only in `userpatches/kernel/` (the 5.0 tag carried its patches as commits too, all but 0016,
+  patches: the 37 patches live only in `userpatches/kernel/` (the 5.0 tag carried its patches as commits too, all but 0016,
   which changes files that Armbian's driver step adds to the tree during the build). The 4.0 kernel is the tag
   `pi-desktop-4.0` in the same repository.
 

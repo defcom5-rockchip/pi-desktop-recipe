@@ -1,0 +1,232 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Plaid Pi <286489597+defcom5-rockchip@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 20:00:00 +0000
+Subject: [PATCH] hwmon: pwm-fan: unregister the system-monitor notifier;
+ hysteresis and kick-start
+
+Three changes to the Rockchip rockchip,temp-trips path.
+
+The driver registered a notifier with the Rockchip system monitor and never
+unregistered it. After `rmmod pwm_fan` the next thermal check called into the
+unloaded module: an oops in the rockchip_system_monitor_thermal_check work,
+after which the monitor's worker was gone and a later modprobe hung. The
+notifier is now unregistered by a devm action added right after the
+registration (so it runs before the trips are freed), and in the cleanup that
+shutdown uses. The cleanup takes the lock for the power-off.
+
+The trips had no hysteresis: a board idling at a trip temperature switched the
+fan between two levels every few seconds (on an Orange Pi 5 Plus at 51-57 C:
+PWM 50 and 100, eight changes a minute). With rockchip,temp-trips-hysteresis a
+level is left only once the temperature is that far below the trip that
+selects it. Absent or 0, nothing changes. A level is never set lower than the
+table gives for the current temperature.
+
+Small fans can hold a speed they cannot start at. With rockchip,kickstart-pwm
+and rockchip,kickstart-ms, a fan that is standing still (also after suspend)
+and is asked for less than kickstart-pwm is run at kickstart-pwm for
+kickstart-ms first, and a fan started less than kickstart-ms ago (probe starts
+it at full speed) is given the rest of that time before it is slowed down.
+The wait is a sleep with the driver's mutex held; every caller of set_pwm()
+can sleep.
+
+Tested on an Orange Pi 5 Plus with a 2-pin 5 V fan, the module built against
+the running 6.1.191 kernel: rmmod and modprobe seven times with no kernel
+message, the fan restarting by itself each time; idle for 150 s at one level
+(PWM 75, 52-53 C); eight threads of load for five minutes (61-63 C at the
+second level, no throttling) and back to the first level within ten seconds
+of the load ending.
+
+Assisted-by: LLM
+---
+ drivers/hwmon/pwm-fan.c | 107 ++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 102 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/hwmon/pwm-fan.c b/drivers/hwmon/pwm-fan.c
+index 559c309472690..3f911087175f6 100644
+--- a/drivers/hwmon/pwm-fan.c
++++ b/drivers/hwmon/pwm-fan.c
+@@ -7,6 +7,7 @@
+  * Author: Kamil Debski <k.debski@samsung.com>
+  */
+ 
++#include <linux/delay.h>
+ #include <linux/hwmon.h>
+ #include <linux/interrupt.h>
+ #include <linux/module.h>
+@@ -64,6 +65,10 @@ struct pwm_fan_ctx {
+ 	struct thermal_cooling_device *cdev;
+ 	struct notifier_block thermal_nb;
+ 	struct thermal_trips *thermal_trips;
++	int thermal_trips_hyst;
++	u32 kickstart_pwm;
++	u32 kickstart_ms;
++	unsigned long started_at;	/* jiffies when the fan last left a standstill */
+ 	bool thermal_notifier_is_ok;
+ 
+ 	struct hwmon_chip_info info;
+@@ -214,12 +219,43 @@ static int  __set_pwm(struct pwm_fan_ctx *ctx, unsigned long pwm)
+ 			/* pwm-fan hard disabled */
+ 			return 0;
+ 
++		bool stopped = !ctx->enabled;
++
+ 		period = state->period;
++		if (ctx->kickstart_ms && pwm < ctx->kickstart_pwm) {
++			/*
++			 * A speed the fan can hold but may not start at. From
++			 * a standstill (also after suspend), turn it faster
++			 * first; if it was started less than kickstart_ms ago
++			 * (probe starts it at full speed), let it get going.
++			 */
++			unsigned long end = ctx->started_at +
++					    msecs_to_jiffies(ctx->kickstart_ms);
++
++			if (stopped) {
++				state->duty_cycle =
++					DIV_ROUND_UP(ctx->kickstart_pwm *
++						     (period - 1), MAX_PWM);
++				ret = pwm_apply_state(ctx->pwm, state);
++				if (ret)
++					return ret;
++				ret = pwm_fan_power_on(ctx);
++				if (ret)
++					return ret;
++				ctx->started_at = jiffies;
++				stopped = false;
++				msleep(ctx->kickstart_ms);
++			} else if (time_before(jiffies, end)) {
++				msleep(jiffies_to_msecs(end - jiffies));
++			}
++		}
+ 		state->duty_cycle = DIV_ROUND_UP(pwm * (period - 1), MAX_PWM);
+ 		ret = pwm_apply_state(ctx->pwm, state);
+ 		if (ret)
+ 			return ret;
+ 		ret = pwm_fan_power_on(ctx);
++		if (!ret && stopped)
++			ctx->started_at = jiffies;
+ 	} else {
+ 		ret = pwm_fan_power_off(ctx);
+ 	}
+@@ -471,13 +507,32 @@ static int pwm_fan_of_get_cooling_data(struct device *dev,
+ 	return 0;
+ }
+ 
++/*
++ * The system monitor must stop calling us before the device goes away: it
++ * would call into freed memory, or into an unloaded module.
++ */
++static void pwm_fan_unregister_thermal_notifier(void *__ctx)
++{
++	struct pwm_fan_ctx *ctx = __ctx;
++
++	if (ctx->thermal_notifier_is_ok) {
++		rockchip_system_monitor_unregister_notifier(&ctx->thermal_nb);
++		ctx->thermal_notifier_is_ok = false;
++	}
++}
++
+ static void pwm_fan_cleanup(void *__ctx)
+ {
+ 	struct pwm_fan_ctx *ctx = __ctx;
+ 
+-	/* Switch off everything */
++	/* a late temperature event must not switch the fan on again */
++	pwm_fan_unregister_thermal_notifier(ctx);
++
++	/* Switch off everything; a writer may still be asleep in a kick-start */
++	mutex_lock(&ctx->lock);
+ 	ctx->enable_mode = pwm_disable_reg_disable;
+ 	pwm_fan_power_off(ctx);
++	mutex_unlock(&ctx->lock);
+ }
+ 
+ static int pwm_fan_get_thermal_trips(struct device *dev, char *porp_name,
+@@ -536,15 +591,30 @@ static int pwm_fan_thermal_notifier_call(struct notifier_block *nb,
+ {
+ 	struct pwm_fan_ctx *ctx = container_of(nb, struct pwm_fan_ctx, thermal_nb);
+ 	struct system_monitor_event_data *event_data = data;
+-	int state, ret;
++	int state, cur, ret;
+ 
+ 	if (event != SYSTEM_MONITOR_CHANGE_TEMP)
+ 		return NOTIFY_OK;
+ 
++	cur = ctx->pwm_fan_state;
+ 	state = pwm_fan_temp_to_state(ctx, event_data->temp);
++	if (state < cur && ctx->thermal_trips_hyst > 0) {
++		/*
++		 * Cooling down: leave a level only once the temperature is
++		 * thermal_trips_hyst below the trip that selects it. Without
++		 * this a board idling at a trip temperature switches the fan
++		 * between two levels every few seconds.
++		 */
++		int down = pwm_fan_temp_to_state(ctx, event_data->temp +
++						 ctx->thermal_trips_hyst);
++
++		/* down < state only with a table whose levels fall as it warms */
++		if (down > state)
++			state = min(down, cur);
++	}
+ 	if (state > ctx->pwm_fan_max_state)
+ 		return NOTIFY_BAD;
+-	if (state == ctx->pwm_fan_state)
++	if (state == cur)
+ 		return NOTIFY_OK;
+ 
+ 	ret = set_pwm(ctx, ctx->pwm_fan_cooling_levels[state]);
+@@ -559,10 +629,16 @@ static int pwm_fan_thermal_notifier_call(struct notifier_block *nb,
+ static int pwm_fan_register_thermal_notifier(struct device *dev,
+ 					     struct pwm_fan_ctx *ctx)
+ {
++	u32 hyst = 0;
++
+ 	if (pwm_fan_get_thermal_trips(dev, "rockchip,temp-trips",
+ 				      &ctx->thermal_trips))
+ 		return -EINVAL;
+ 
++	/* optional, millidegrees Celsius; absent or 0: no hysteresis, as before */
++	of_property_read_u32(dev->of_node, "rockchip,temp-trips-hysteresis", &hyst);
++	ctx->thermal_trips_hyst = min_t(u32, hyst, 20000);
++
+ 	ctx->thermal_nb.notifier_call = pwm_fan_thermal_notifier_call;
+ 
+ 	return rockchip_system_monitor_register_notifier(&ctx->thermal_nb);
+@@ -725,14 +801,35 @@ static int pwm_fan_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		return ret;
+ 
++	/* optional: a start-up speed and time for a fan that is standing still */
++	if (!of_property_read_u32(dev->of_node, "rockchip,kickstart-pwm",
++				  &ctx->kickstart_pwm) &&
++	    !of_property_read_u32(dev->of_node, "rockchip,kickstart-ms",
++				  &ctx->kickstart_ms)) {
++		ctx->kickstart_pwm = min_t(u32, ctx->kickstart_pwm, MAX_PWM);
++		ctx->kickstart_ms = min_t(u32, ctx->kickstart_ms, 3000);
++		dev_info(dev, "kick-start %u for %u ms\n",
++			 ctx->kickstart_pwm, ctx->kickstart_ms);
++	} else {
++		ctx->kickstart_pwm = 0;
++		ctx->kickstart_ms = 0;
++	}
++
+ 	ctx->pwm_fan_state = ctx->pwm_fan_max_state;
+ 	if (IS_REACHABLE(CONFIG_ROCKCHIP_SYSTEM_MONITOR) &&
+ 	    of_find_property(dev->of_node, "rockchip,temp-trips", NULL)) {
+ 		ret = pwm_fan_register_thermal_notifier(dev, ctx);
+-		if (ret)
++		if (ret) {
+ 			dev_err(dev, "Failed to register thermal notifier: %d\n", ret);
+-		else
++		} else {
+ 			ctx->thermal_notifier_is_ok = true;
++			/* runs first on removal, before the trips are freed */
++			ret = devm_add_action_or_reset(dev,
++						       pwm_fan_unregister_thermal_notifier,
++						       ctx);
++			if (ret)
++				return ret;
++		}
+ 		return 0;
+ 	}
+ 	if (IS_ENABLED(CONFIG_THERMAL)) {
