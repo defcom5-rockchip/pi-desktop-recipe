@@ -392,7 +392,9 @@ install -Dm0644 -o root -g root "$OV"/usr/share/pi-desktop/apt/01-pidesktop-no-a
 install -m0644 -o root -g root /usr/share/pi-desktop/apt/01-pidesktop-no-agentic-desktop /etc/apt/preferences.d/01-pidesktop-no-agentic-desktop
 apt-get update -qq
 _ag=$(apt-cache policy claude-code codex grok-cli armbian-hyprland-shell 2>/dev/null | awk '/^[a-z]/{p=$1} /Candidate:/ && $2 != "(none)" {print p $2}')
-[[ -z $_ag ]] && log "apt: Armbian's agentic desktop and agent CLIs blocked (no candidates)" || warn "apt: agent packages still have candidates: $_ag"
+# Armbian's repository is switched off while this script runs, so "no candidates" here proves little: the pin is tested where
+# it counts, on the board (first-boot check "no agentic desktop from Armbian"). A candidate here would be from another source.
+[[ -z $_ag ]] && log "apt: the pin against Armbian's agentic desktop and agent CLIs is installed (checked on the board at first boot)" || warn "apt: agent packages have candidates during the build: $_ag"
 if [[ $PDDE == kde ]]; then
 	# KDE edition (the maintainer, 2026-10-29: "browsers can be user install launchers"): Chromium installs on first click like
 	# Firefox (pidesktop-get chromium: about 130 MB download, 380 MB installed). The KDE desktop list brings Armbian's
@@ -1159,7 +1161,7 @@ log "journald: persistent (200 MB)"
 # Bluetooth and network family this kernel drives (rkwifi/ and ap62xx/ for bcmdhd, updates/ with ath11k and regulatory.db,
 # uwe562x/ for sprdwl, ...) and LICENSES/. linux-image also ships a second copy of every device tree in
 # /usr/lib/linux-image-<version>/ for u-boot-menu/flash-kernel, which Plaid Pi does not use (boot.scr loads /boot/dtb/).
-# About 536 MB on disk and ~150 MB of the download. dpkg's path-exclude keeps them out when the firmware or the kernel is
+# About 536 MB on disk and about 140 MB of the download. dpkg's path-exclude keeps them out when the firmware or the kernel is
 # updated later; armbian-firmware lists its files under /lib/firmware, so both spellings are excluded.
 NOTRK="qcom/* adsp* ath12k/* mediatek/mt7925/* mediatek/mt81* meson/* video/* imx/* vpu/* v4l-coda* cnm/* s5p-mfc* nvidia/* ti-connectivity/* novatek/* seekwave/*"
 FWB=$(du -sb /usr/lib/firmware | cut -f1); DTC=$(du -scb /usr/lib/linux-image-*/ 2>/dev/null | tail -1 | cut -f1)
