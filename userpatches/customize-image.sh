@@ -1221,21 +1221,10 @@ if [[ -e /etc/ssl/certs/ssl-cert-snakeoil.pem || -e /etc/ssl/private/ssl-cert-sn
 	find /etc/ssl/certs -maxdepth 1 -lname '*ssl-cert-snakeoil.pem' -delete 2>/dev/null   # its hash link
 	rm -f /etc/ssl/certs/ssl-cert-snakeoil.pem /etc/ssl/private/ssl-cert-snakeoil.key
 fi
-# Each board makes its own on the first boot (packages such as PostgreSQL expect the file to exist).
-cat > /etc/systemd/system/pidesktop-snakeoil.service <<'UNIT'
-[Unit]
-Description=Plaid Pi: make this board's own self-signed certificate (first boot)
-ConditionPathExists=!/etc/ssl/certs/ssl-cert-snakeoil.pem
-ConditionPathExists=/usr/sbin/make-ssl-cert
-
-[Service]
-Type=oneshot
-ExecStart=/usr/sbin/make-ssl-cert generate-default-snakeoil
-
-[Install]
-WantedBy=multi-user.target
-UNIT
-systemctl enable pidesktop-snakeoil.service >/dev/null 2>&1 || ln -sf ../pidesktop-snakeoil.service /etc/systemd/system/multi-user.target.wants/pidesktop-snakeoil.service
+# Each board makes its own on the first boot: Ubuntu's ssl-cert.service (enabled by the ssl-cert package) runs when the
+# private key is missing (seen on bake #15: CN = the board's name, made at first boot). A unit of our own raced it for the
+# debconf lock and failed, so there is none.
+systemctl is-enabled ssl-cert.service >/dev/null 2>&1 || warn "ssl-cert.service is not enabled: boards would have no snakeoil certificate"
 echo Etc/UTC > /etc/timezone            # matches /etc/localtime; the first login sets the owner's zone
 chown root:root /boot/armbianEnv.txt /boot/boot.cmd 2>/dev/null   # they were owned by the build user's number (1000 = the first account)
 for _f in /usr/lib/linux-u-boot-*/u-boot-metadata*.sh; do          # a record of the build's variables, with the build drive's paths
