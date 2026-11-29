@@ -105,8 +105,8 @@ first time, you are offered to have it built on this computer (Ubuntu's
 libdvd-pkg downloads the source and compiles it; you are asked for your
 password). "Disc support" at the bottom of Cinemosk shows what is installed,
 and adds Java for Blu-ray menus that are written in Java. Blu-ray discs play
-with their menus; the region is set from your time zone. Bought Blu-rays are
-encrypted, and Plaid Pi includes nothing to decrypt them. "Playing DVDs and
+with their menus; the region is set from your time zone. Plaid Pi includes
+nothing to decrypt commercial DRM Blu-rays. "Playing DVDs and
 Blu-rays.pdf" in your Documents folder has the steps and the keys. An audio
 CD or a blank disc is not played this way;
 a data disc with copied films on it opens like any folder (below).
