@@ -126,8 +126,8 @@ internals (`armbian_kernel_config` option arrays, `apt_find_upstream_package_ver
    ```
 
    (`COMPRESS_OUTPUTIMAGE=sha,img` leaves a raw image plus checksum; the published `.img.zst` is that file
-   compressed with `zstd -19`.) The published 7.0 image is `Plaid-Pi-Plus-7.0-orangepi5-plus.img.zst`, ⟦ZSTBYTES⟧ bytes,
-   SHA-256 `⟦ZSTSHA⟧`. `customize-image.sh` also writes
+   compressed with `zstd -19`.) The published 7.0 image is `Plaid-Pi-Plus-7.0-orangepi5-plus.img.zst`, 1,437,802,726 bytes,
+   SHA-256 `0182c6ced621a545b7c2fd54e317ee07b2685551567411594e75ba91c1a781e1`. `customize-image.sh` also writes
    `/etc/pi-desktop-manifest.txt` into the image with the key package versions and holds, and prints it in the
    build log.
 
