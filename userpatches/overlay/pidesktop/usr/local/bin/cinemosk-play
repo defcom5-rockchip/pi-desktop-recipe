@@ -88,12 +88,16 @@ bd_root(){ local dev=$1 mnt
     udisksctl mount -b "$dev" --no-user-interaction >/dev/null 2>&1; mnt=$(findmnt -no TARGET -S "$dev" 2>/dev/null | head -n 1); fi
   [ -n "$mnt" ] && [ -d "$mnt/BDMV" ] && printf '%s' "$mnt"; }
 # Bought Blu-rays are encrypted (AACS folder at the top). Plaid Pi ships libaacs without keys, so they only play where a decryption
-# library for libbluray (LIBAACS_PATH) or a libaacs key database (KEYDB.cfg) has been set up on the computer. 0 = one is set up.
+# library for libbluray (LIBAACS_PATH), a libaacs key database (KEYDB.cfg), or a libaacs.so.0 that is not Ubuntu's package has
+# been set up on the computer. 0 = one is set up. CINEMOSK_BLURAY_TRY=1 skips the question and lets mpv try.
 bd_can_decrypt(){ local f
+  [ "${CINEMOSK_BLURAY_TRY:-}" = 1 ] && return 0
   if [ -n "${LIBAACS_PATH:-}" ]; then
     if [[ $LIBAACS_PATH == */* ]]; then compgen -G "$LIBAACS_PATH*" >/dev/null && return 0
     else ldconfig -p 2>/dev/null | grep -q -F "/$LIBAACS_PATH.so" && return 0; fi; fi
   for f in "${XDG_CONFIG_HOME:-${HOME:-/nonexistent}/.config}/aacs/KEYDB.cfg" /etc/xdg/aacs/KEYDB.cfg; do [ -s "$f" ] && return 0; done
+  f=$(ldconfig -p 2>/dev/null | awk '$1 == "libaacs.so.0" { print $NF; exit }')   # the library libbluray will load
+  if [ -n "$f" ]; then f=$(readlink -f "$f"); dpkg -S "$f" 2>/dev/null | grep -q '^libaacs0' || return 0; fi   # replaced by the owner
   return 1; }
 # The Blu-ray region this computer plays as (a, b or c), from its time zone. libbluray's own default is B (Europe), so
 # without this a disc locked to region A (the Americas, East and Southeast Asia) or C (mainland China, South and Central
