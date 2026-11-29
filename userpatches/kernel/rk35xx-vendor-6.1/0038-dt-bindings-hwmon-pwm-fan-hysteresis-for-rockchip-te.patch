@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Plaid Pi <286489597+defcom5-rockchip@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 20:00:00 +0000
+Subject: [PATCH] dt-bindings: hwmon: pwm-fan: hysteresis for
+ rockchip,temp-trips, and a kick-start
+
+Three optional properties for the Rockchip variant of pwm-fan, added downstream
+(they are not Rockchip's):
+
+rockchip,temp-trips-hysteresis: with rockchip,temp-trips, how far the
+temperature has to fall below a trip before its cooling state is left.
+
+rockchip,kickstart-pwm, rockchip,kickstart-ms: a start-up speed and time for a
+fan that holds a low speed but does not start at it.
+
+Assisted-by: LLM
+---
+ Documentation/devicetree/bindings/hwmon/pwm-fan.txt | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/Documentation/devicetree/bindings/hwmon/pwm-fan.txt b/Documentation/devicetree/bindings/hwmon/pwm-fan.txt
+index 2066d115eec4c..48df974c6ccdf 100644
+--- a/Documentation/devicetree/bindings/hwmon/pwm-fan.txt
++++ b/Documentation/devicetree/bindings/hwmon/pwm-fan.txt
+@@ -23,6 +23,18 @@ Optional properties:
+ 			  pwm cooling state. This depends on CONFIG_ROCKCHIP_SYSTEM_MONITOR.
+ 			  If add the property the fan cooling state will be changed
+ 			  by system monitor. Otherwise, use the default thermal governor.
++- rockchip,temp-trips-hysteresis : With rockchip,temp-trips: millicelsius. While
++			  cooling down, a cooling state is left only once the
++			  temperature is this far below the trip that selects
++			  it. Absent or 0: no hysteresis. (A downstream
++			  addition, not Rockchip's.)
++- rockchip,kickstart-pwm, rockchip,kickstart-ms : Both or neither. When the fan
++			  is standing still and is asked for a pwm value below
++			  kickstart-pwm (0-255), it is run at kickstart-pwm for
++			  kickstart-ms milliseconds (at most 3000) first; a fan
++			  started less than that long ago is given the rest of
++			  the time. For fans that hold a low speed but do not
++			  start at it. (A downstream addition, not Rockchip's.)
+ 
+ Example:
+ 	fan0: pwm-fan {
