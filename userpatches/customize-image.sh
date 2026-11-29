@@ -1207,6 +1207,39 @@ if [[ -n $MISSING ]]; then
 fi
 log "final guard: core desktop packages present"
 
+# ---------------------------------------------------------------- nothing of the build computer in the image
+# Found by the 7.0 review (2026-11-28): the root file system is made in a chroot on the build computer, so the SSH host keys'
+# comment lines and the ssl-cert package's self-signed "snakeoil" certificate carried that computer's host name, and
+# /etc/timezone its time zone (the framework copies the host's). armbian-firstrun makes new host keys on the first boot;
+# nothing made a new certificate, so every board had the same one, private key included.
+rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub
+if [[ -e /etc/ssl/certs/ssl-cert-snakeoil.pem || -e /etc/ssl/private/ssl-cert-snakeoil.key ]]; then
+	find /etc/ssl/certs -maxdepth 1 -lname '*ssl-cert-snakeoil.pem' -delete 2>/dev/null   # its hash link
+	rm -f /etc/ssl/certs/ssl-cert-snakeoil.pem /etc/ssl/private/ssl-cert-snakeoil.key
+fi
+# Each board makes its own on the first boot (packages such as PostgreSQL expect the file to exist).
+cat > /etc/systemd/system/pidesktop-snakeoil.service <<'UNIT'
+[Unit]
+Description=Plaid Pi: make this board's own self-signed certificate (first boot)
+ConditionPathExists=!/etc/ssl/certs/ssl-cert-snakeoil.pem
+ConditionPathExists=/usr/sbin/make-ssl-cert
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/make-ssl-cert generate-default-snakeoil
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl enable pidesktop-snakeoil.service >/dev/null 2>&1 || ln -sf ../pidesktop-snakeoil.service /etc/systemd/system/multi-user.target.wants/pidesktop-snakeoil.service
+echo Etc/UTC > /etc/timezone            # matches /etc/localtime; the first login sets the owner's zone
+chown root:root /boot/armbianEnv.txt /boot/boot.cmd 2>/dev/null   # they were owned by the build user's number (1000 = the first account)
+for _f in /usr/lib/linux-u-boot-*/u-boot-metadata*.sh; do          # a record of the build's variables, with the build drive's paths
+	[[ -f $_f ]] && sed -i -E 's#(/[A-Za-z0-9._-]+)+/cache/sources/#/build/cache/sources/#g; s#(/[A-Za-z0-9._-]+)+/userpatches/#/build/userpatches/#g' "$_f"
+done
+_bh=$(ls /etc/ssh/ssh_host_*_key* /etc/ssl/certs/ssl-cert-snakeoil.pem 2>/dev/null | wc -l)
+[[ $_bh -eq 0 && $(cat /etc/timezone) == Etc/UTC ]] && log "no host keys, no shared certificate, time zone file UTC (the image check scans for the build computer's name)" || warn "CRITICAL: build-computer traces left: $_bh key/certificate files"
+
 # ---------------------------------------------------------------- manifest
 [[ "$GPU" == panthor ]] && sed -i '/Arm Mali user-space driver (libmali)/d' /usr/share/doc/pi-desktop/copyright 2>/dev/null   # no libmali on a Panthor image
 
