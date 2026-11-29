@@ -717,6 +717,10 @@ install -Dm0644 "$OV"/etc/apt/apt.conf.d/52pidesktop-unattended /etc/apt/apt.con
 install -Dm0644 -o root -g root "$OV"/etc/systemd/system/apt-daily.timer.d/10-pidesktop-boot.conf /etc/systemd/system/apt-daily.timer.d/10-pidesktop-boot.conf
 install -Dm0644 -o root -g root "$OV"/etc/systemd/system/apt-daily-upgrade.timer.d/10-pidesktop-boot.conf /etc/systemd/system/apt-daily-upgrade.timer.d/10-pidesktop-boot.conf
 log "apt: daily timers run 15/25 min after boot, never as a catch-up at boot"
+# NetworkManager's connectivity check off: the file of the same name in /etc replaces Ubuntu's (which fetches
+# connectivity-check.ubuntu.com over plain HTTP every few minutes). Its header says what is lost and how to undo it.
+install -Dm0644 -o root -g root "$OV"/etc/NetworkManager/conf.d/20-connectivity-ubuntu.conf /etc/NetworkManager/conf.d/20-connectivity-ubuntu.conf \
+	&& log "network: connectivity check off (no connectivity-check.ubuntu.com)" || warn "network: could not switch the connectivity check off"
 install -Dm0644 "$OV"/etc/systemd/system.conf.d/60-pidesktop-watchdog.conf /etc/systemd/system.conf.d/60-pidesktop-watchdog.conf && log "watchdog: RuntimeWatchdogSec=30s (dw_wdt resets a hung board)"
 # rpcbind (port 111) listened from the first boot, pulled in by Armbian's NFS client packages. Disabled, not masked: an
 # NFSv3 mount still starts it on demand.
