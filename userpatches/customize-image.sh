@@ -539,6 +539,10 @@ install -Dm0644 "$OV"/backgrounds/penguin-drop-plaid-v2-3840x2160.png /usr/share
 if [[ $PDDE == kde ]]; then
 	install -Dm0644 -o root -g root "$OV"/usr/share/kio/servicemenus/pidesktop-netdrive.desktop /usr/share/kio/servicemenus/pidesktop-netdrive.desktop \
 		&& log "Dolphin: Add as Network Drive on smb:// folders (service menu)" || warn "Dolphin Network Drive service menu missing"
+	# Dolphin opens only the folder it is asked for (7.5, 2026-12-01): with KDE's default it also restored the last session's
+	# tabs, and a restored smb:// tab asked for a password when Network Drive's folder button opened a drive that needs none.
+	install -Dm0644 -o root -g root "$OV"/kde/xdg/dolphinrc /etc/xdg/dolphinrc \
+		&& log "Dolphin: opens only the folder asked for (no restored tabs)" || warn "Dolphin default /etc/xdg/dolphinrc missing"
 elif apt-get install -y -qq --no-install-recommends python3-nautilus >/dev/null 2>&1; then
 	install -Dm0644 -o root -g root "$OV"/usr/share/nautilus-python/extensions/pidesktop-open-terminator.py \
 		/usr/share/nautilus-python/extensions/pidesktop-open-terminator.py && log "Files: Open in Terminator add-on"
