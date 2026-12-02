@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Plaid Pi <286489597+defcom5-rockchip@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 06:00:00 +0000
+Subject: [PATCH] arm64: dts: rockchip: rk3588 panthor-gpu overlay: throttle
+ the GPU for heat
+
+The overlay disables the vendor Mali node (&gpu) and enables the Panthor
+node (&gpu_panthor). soc-thermal still lists &gpu in its cooling map 3
+(trip "target", 85 C), so Panthor's devfreq cooling device is registered
+but bound to no thermal zone. On an Orange Pi 5 Plus running this overlay,
+cooling_device4 (devfreq-fb000000.gpu-panthor) has no zone, soc-thermal
+throttles only the three CPU clusters at 85 C, and the GPU keeps its full
+clock up to the 115 C critical trip.
+
+Add a cooling map for &gpu_panthor in the same overlay, at the 85 C
+target trip with the same contribution, so the GPU is throttled with the
+CPUs as the base tree intends for the Mali node. The map gets a name of
+its own (map-gpu-panthor) instead of overriding map3: several RK3588
+boards (Rock 5B, Rock 5A, Rock 5C, Khadas Edge2, Firefly ITX-3588J and
+others) reuse map3 of soc-thermal for their fan, and overriding it there
+would drop the fan step and throttle the GPU at the fan's trip. The base
+tree is not touched, so boards that keep the vendor driver are not
+affected.
+
+Mainline throttles the GPU from its own sensor instead (a passive 85 C
+trip in gpu-thermal); that would change the base gpu-thermal zone and is
+left out here.
+
+This needs "drm/panthor: Close the suspend and resume windows in the
+devfreq clock guard" first. With the GPU bound to soc-thermal, the
+thermal framework changes the GPU's frequency limit by itself, also
+while the GPU runtime-suspends; without that fix, a soak that toggled
+the GPU cooling state under a bursty load reset the board within a
+minute.
+
+Assisted-by: LLM
+---
+ .../overlay/rockchip-rk3588-panthor-gpu.dts   | 21 +++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/rockchip/overlay/rockchip-rk3588-panthor-gpu.dts b/arch/arm64/boot/dts/rockchip/overlay/rockchip-rk3588-panthor-gpu.dts
+index 2da62dbb4a931..b7e03ffc971bb 100644
+--- a/arch/arm64/boot/dts/rockchip/overlay/rockchip-rk3588-panthor-gpu.dts
++++ b/arch/arm64/boot/dts/rockchip/overlay/rockchip-rk3588-panthor-gpu.dts
+@@ -1,6 +1,8 @@
+ /dts-v1/;
+ /plugin/;
+ 
++#include <dt-bindings/thermal/thermal.h>
++
+ / {
+ 	fragment@0 {
+ 		target = <&gpu>;
+@@ -16,4 +18,23 @@ __overlay__ {
+ 			mali-supply = <&vdd_gpu_s0>;
+ 		};
+ 	};
++
++	/*
++	 * soc-thermal's GPU cooling map names the vendor Mali node disabled
++	 * above, so Panthor's cooling device is bound to no zone. Add a map for
++	 * the Panthor node at the same 85 C "target" trip. It gets a name of its
++	 * own: several boards reuse map3 of soc-thermal for their fan.
++	 */
++	fragment@2 {
++		target = <&soc_thermal>;
++		__overlay__ {
++			cooling-maps {
++				map-gpu-panthor {
++					trip = <&target>;
++					cooling-device = <&gpu_panthor THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++					contribution = <1024>;
++				};
++			};
++		};
++	};
+ };
