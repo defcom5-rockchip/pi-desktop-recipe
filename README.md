@@ -1,7 +1,7 @@
-# Plaid Pi Plus 7.0 — build recipe
+# Plaid Pi Plus 7.5 — build recipe
 
-This repository is the complete build recipe for **Plaid Pi Plus 7.0**, the Orange Pi 5 Plus edition of Plaid Pi (formerly Pi-Desktop; 4.5 was built but never
-published), a desktop Linux image for the **Orange Pi 5 Plus** (Rockchip RK3588; the 7.0 release image, KDE Plasma 6.6)
+This repository is the complete build recipe for **Plaid Pi Plus 7.5**, the Orange Pi 5 Plus edition of Plaid Pi (formerly Pi-Desktop; 4.5 was built but never
+published), a desktop Linux image for the **Orange Pi 5 Plus** (Rockchip RK3588; the 7.5 release image, KDE Plasma 6.6)
 and the **Orange Pi 5B** (RK3588S; the 6.0 release image, GNOME 50). It is an
 [Armbian build framework](https://github.com/armbian/build) `userpatches/` layer: Ubuntu 26.04 LTS "Resolute" with
 GNOME 50 or KDE Plasma 6.6 on the Rockchip vendor 6.1 kernel — Armbian's `rk-6.1-rkr7.2` tree merged with upstream stable
@@ -9,19 +9,20 @@ Linux 6.1.191 (kernel version string `6.1.191-vendor-rk35xx`) — plus the Plaid
 
 - the 4K@120 Hz HDMI 2.1 (FRL) kernel work, AFBC flicker fix, WPA3 fix for the AP6275P WiFi, and the fixes that
   keep Armbian's out-of-tree WiFi drivers building on stable 6.1.y, the 6.1.191 follow-ups (Bluetooth MGMT use-after-frees,
-  the ext4 buddy-cache NULL dereference, bcmdhd's duplicate cipher suites, the stmmac statistics reset) and the Orange Pi 5
-  Plus display clock tree (`userpatches/kernel/rk35xx-vendor-6.1/`, 25 patches),
+  the ext4 buddy-cache NULL dereference, bcmdhd's duplicate cipher suites, the stmmac statistics reset), the Orange Pi 5
+  Plus display clock tree, eMMC pins and fan table, mainline's xHCI isochronous error recovery (USB audio), and the
+  GPU fixes for resume frequency, clock guard and heat throttling (`userpatches/kernel/rk35xx-vendor-6.1/`, 40 patches),
 - GNOME edition: the ARM Mali G610 userspace driver (libmali, wayland-gbm) with a small `EGL_EXT_device_query` shim in the
   libmali hook, and `libpidesktop-ffmali`, a library the Firefox launcher loads so the unmodified Firefox, once the
   user installs it, runs on the GPU and decodes 8- and 10-bit video on the VPU,
-- KDE edition (the 7.0 Orange Pi 5 Plus image): KDE Plasma 6.6 on Mesa's open Panthor driver (`PIDESKTOP_GPU_STACK=panthor`)
+- KDE edition (the 7.5 Orange Pi 5 Plus image): KDE Plasma 6.6 on Mesa's open Panthor driver (`PIDESKTOP_GPU_STACK=panthor`)
   with the Plaid look-and-feel, Dolphin's Network Drive and disc menus,
 - hardware video decode (H.264, HEVC, VP9, AV1) in Chromium, mpv and the first-click-installed browsers (Rockchip
-  MPP with Plaid Pi's AV1, VP9 and film-grain patches, RGA, rockchip-vaapi 4.0.0), and mpv 0.42 rebuilt with the patches
+  MPP with Plaid Pi's AV1, VP9 and film-grain patches, RGA, rockchip-vaapi 4.5.0), and mpv 0.42 rebuilt with the patches
   that draw zero-copy 8- and 10-bit video correctly on the Mali driver, with DVD-Audio and the native PipeWire output,
 - Cinemosk, the picture-settings app, with its mpv script and the DVD/Blu-ray folder player
   (`overlay/pidesktop/usr/local/bin/cinemosk*`, `overlay/pidesktop/etc/mpv/scripts/pidesktop-cinema.lua`),
-- Pure Audio (7.0, `overlay/pidesktop/pure-audio/`, MIT): the headless music mode for a USB DAC, run from a phone,
+- Pure Audio (since 7.0, `overlay/pidesktop/pure-audio/`, MIT): the headless music mode for a USB DAC, run from a phone,
 - PipeWire 1.6.12 / WirePlumber 0.5.18 with a hi-res audio lane, real-time scheduling and a working 3.5 mm jack,
   and GStreamer 1.28.9 (its FLAC seek fix included),
 - GNOME edition: a screensaver service in place of screen blanking, with a patched GNOME Settings Power panel,
@@ -46,7 +47,7 @@ at build time, or is a pre-built input attached to a GitHub release of this repo
 | `userpatches/overlay/pidesktop/fastfetch/` | The tartan terminal logo `plaid.ans`, its generator `plaid_logo.py` and the fastfetch config. |
 | `userpatches/overlay/pidesktop/firefox/ffmali/` | `libpidesktop-ffmali`: source (`libpidesktop-ffmali.c`), `build.sh`, README and the board probe. The built `libpidesktop-ffmali.so.1` is a build input. |
 | `userpatches/overlay/pidesktop/debs/` | The pre-built `.deb` inputs (`gcc/`, `gstreamer/`, `media/`, `pipewire/`, `pro-updates/`, `rhythmbox/` and the libmali package); fetched by `fetch-inputs.sh`, not in git. |
-| `userpatches/kernel/rk35xx-vendor-6.1/` | The 25 kernel patches applied on top of the pinned kernel source. |
+| `userpatches/kernel/rk35xx-vendor-6.1/` | The 40 kernel patches applied on top of the pinned kernel source. |
 | `userpatches/linux-rk35xx-vendor.config` | The kernel config fed to the build (Armbian's `config/kernel/linux-rk35xx-vendor.config` plus `RT_GROUP_SCHED` off and the lockup detector on). Two hooks in the config file adjust it further: `armbian_kernel_config__zz_pidesktop_no_rt_group_sched` keeps the framework from switching `RT_GROUP_SCHED` back on; `armbian_kernel_config__zz_pidesktop_hardening` turns on Yama, hardened usercopy, slab freelist hardening/randomisation and `init_on_alloc`, and builds the Mali kernel driver without its debug options. |
 | `userpatches/bootenv/rk35xx.txt` | Boot environment (`cma=512M`, FRL poll off); `customize-image.sh` adds `rockchipdrm.allow_frl=1` to the image's boot arguments. |
 | `userpatches/gcc/` | The gnome-control-center patch and the script that rebuilds the `+pd3.4` packages. |
@@ -57,9 +58,9 @@ at build time, or is a pre-built input attached to a GitHub release of this repo
 | `userpatches/staged-experiments/` | Notes and patches from the 4K@120 investigation. Not part of the build (the framework ignores this directory); kept as the record behind kernel patches 0007–0011. |
 | `userpatches/INPUTS.sha256` | Checksums of the 67 pre-built inputs, with the path each one belongs at under `userpatches/`. |
 | `fetch-inputs.sh` | Downloads the pre-built inputs into place and verifies them. |
-| `kernel-config/config-6.1.191-vendor-rk35xx` | `/boot/config-6.1.191-vendor-rk35xx` of the 6.5 and 7.0 release images (the config the shipped kernel was actually built with). `config-6.1.189-vendor-rk35xx` is the 5.0–6.0 kernel's, `config-6.1.172-vendor-rk35xx` the 4.0 kernel's. |
-| `manifest/packages-7.0-kde.tsv` | `dpkg-query -W` of the 7.0 release image (Orange Pi 5 Plus, KDE), read from the image file: every package installed in the image, with its version. `packages-6.5-kde.tsv`, `packages-6.0.tsv` (5B, GNOME), `packages-6.0-kde.tsv`, `-5.5`, `-5.0` and `-4.0` are the earlier lists. |
-| `manifest/apt-sources-7.0-kde.txt` | `apt-cache policy` over the 7.0 release image's own sources, pins and package lists, as built: the archives and pins the image updates from (the earlier releases' lists sit next to it). |
+| `kernel-config/config-6.1.191-vendor-rk35xx` | `/boot/config-6.1.191-vendor-rk35xx` of the 6.5, 7.0 and 7.5 release images (the config the shipped kernel was actually built with). `config-6.1.189-vendor-rk35xx` is the 5.0–6.0 kernel's, `config-6.1.172-vendor-rk35xx` the 4.0 kernel's. |
+| `manifest/packages-7.5-kde.tsv` | `dpkg-query -W` of the 7.5 release image (Orange Pi 5 Plus, KDE), read from the image file: every package installed in the image, with its version. `packages-7.0-kde.tsv`, `packages-6.5-kde.tsv`, `packages-6.0.tsv` (5B, GNOME), `packages-6.0-kde.tsv`, `-5.5`, `-5.0` and `-4.0` are the earlier lists. |
+| `manifest/apt-sources-7.5-kde.txt` | `apt-cache policy` over the 7.5 release image's own sources, pins and package lists, as built: the archives and pins the image updates from (the earlier releases' lists sit next to it). |
 | `SOURCES.md` | Where every rebuilt or binary component comes from and under which licence. |
 | `ARTWORK.md` | The Plaid Pi artwork and its licence (CC BY-SA 4.0). |
 | `LICENSE`, `LICENSES/` | GPL-3.0 (the recipe) and CC BY-SA 4.0 (the artwork) texts. |
@@ -86,7 +87,7 @@ internals (`armbian_kernel_config` option arrays, `apt_find_upstream_package_ver
    ```sh
    git clone https://github.com/defcom5-rockchip/pi-desktop-recipe.git
    cp -r pi-desktop-recipe/userpatches .          # into the armbian-build checkout
-   (cd pi-desktop-recipe && ./fetch-inputs.sh)    # downloads about 107 MB into pi-desktop-recipe/userpatches/…
+   (cd pi-desktop-recipe && ./fetch-inputs.sh)    # downloads about 110 MB into pi-desktop-recipe/userpatches/…
    cp -r pi-desktop-recipe/userpatches .          # …so copy again, or run fetch-inputs.sh with the copy
    ```
 
@@ -97,7 +98,7 @@ internals (`armbian_kernel_config` option arrays, `apt_find_upstream_package_ver
 3. Build, exactly as the header of `userpatches/config-pidesktop3.conf` says:
 
    ```sh
-   # the 7.0 release image: Orange Pi 5 Plus, KDE edition
+   # the 7.5 release image: Orange Pi 5 Plus, KDE edition
    sudo env PREFER_DOCKER=no PIDESKTOP_BOARD=orangepi5-plus ./compile.sh PIDESKTOP_BOARD=orangepi5-plus PIDESKTOP_DESKTOP=kde pidesktop3
    # the Orange Pi 5B GNOME image (6.0's form)
    sudo env PREFER_DOCKER=no ./compile.sh pidesktop3
@@ -110,7 +111,7 @@ internals (`armbian_kernel_config` option arrays, `apt_find_upstream_package_ver
 
    The kernel source is pinned by the `post_family_config__pidesktop_pinned_sources` hook in the config:
    `KERNELSOURCE` is <https://github.com/defcom5-rockchip/linux-rockchip.git> at commit
-   `ea135f2edfaf9e1c29c47e88e2d9fa4f8404fda5` (`KERNELBRANCH=commit:…`, tag `pi-desktop-7.0`, the same commit as `pi-desktop-6.5`), and U-Boot is pinned likewise. The stock
+   `ea135f2edfaf9e1c29c47e88e2d9fa4f8404fda5` (`KERNELBRANCH=commit:…`, tag `pi-desktop-7.5`, the same commit as `pi-desktop-7.0` and `pi-desktop-6.5`), and U-Boot is pinned likewise. The stock
    framework takes that https URL as it is; `PIDESKTOP_KERNELSOURCE=file:///path/to/clone` works only with a small
    local change to the framework's `lib/functions/general/git-ref2info.sh` (the config comment says so). The
    same hook skips Armbian's `driver_rtw88` step, because its rtw88 backport no longer applies to the stable 6.1.y merge;
@@ -126,14 +127,14 @@ internals (`armbian_kernel_config` option arrays, `apt_find_upstream_package_ver
    ```
 
    (`COMPRESS_OUTPUTIMAGE=sha,img` leaves a raw image plus checksum; the published `.img.zst` is that file
-   compressed with `zstd -19`.) The published 7.0 image is `Plaid-Pi-Plus-7.0-orangepi5-plus.img.zst`, 1,437,802,726 bytes,
-   SHA-256 `0182c6ced621a545b7c2fd54e317ee07b2685551567411594e75ba91c1a781e1`. `customize-image.sh` also writes
+   compressed with `zstd -19`.) The published 7.5 image is `Plaid-Pi-Plus-7.5-orangepi5-plus.img.zst`, 1,435,668,868 bytes,
+   SHA-256 `23f24fb3773ee7d26fad31ce1a01ebe5a36bafd808f0d79bb3a688bed143e581`. `customize-image.sh` also writes
    `/etc/pi-desktop-manifest.txt` into the image with the key package versions and holds, and prints it in the
    build log.
 
 Build-time switches live in `config-pidesktop3.conf`: `PIDESKTOP_VERSION` is the string shown in
 `/etc/os-release`, the MOTD and `/etc/issue`; `PIDESKTOP_BOARD=orangepi5-plus|orangepi5b|orangepi5` selects the board
-and `PIDESKTOP_DESKTOP=kde|gnome` the edition (the 6.5 release image is the 5 Plus KDE build; the 5B and 5 default to
+and `PIDESKTOP_DESKTOP=kde|gnome` the edition (the 7.5 release image is the 5 Plus KDE build; the 5B and 5 default to
 GNOME); `PIDESKTOP_GPU_STACK=panthor|mali|mesa` picks the GPU stack (KDE defaults to Panthor, GNOME to libmali;
 `mesa` is a llvmpipe control image).
 
@@ -145,7 +146,7 @@ GNOME); `PIDESKTOP_GPU_STACK=panthor|mali|mesa` picks the GPU stack (KDE default
 `overlay/pidesktop/usr/share/pi-desktop/screensaver/`, and the Orange Pi 5 Plus boot blobs (DDR init v1.24 and BL31 v1.56
 from rockchip-linux/rkbin; their licence is `userpatches/rkbin/LICENSE.TXT`) under `userpatches/rkbin/`, and the two
 guides (Pure Audio, discs) as PDFs. They are published as the GitHub
-release **`inputs-7.0`** of this repository, and `fetch-inputs.sh` fetches them into place (GitHub stores release
+release **`inputs-7.5`** of this repository, and `fetch-inputs.sh` fetches them into place (GitHub stores release
 assets with `~` in the name replaced by `.`, so the script requests `pipewire_1.6.12-1.pd66_arm64.deb` and saves it
 under its real name). `userpatches/INPUTS.sha256` is in `sha256sum` format, so
 `cd userpatches && sha256sum -c INPUTS.sha256` also verifies a populated tree.
@@ -158,16 +159,16 @@ package is ARM's proprietary driver as packaged by Rockchip and is not built fro
 ## Kernel, U-Boot and firmware
 
 - **Kernel**: <https://github.com/defcom5-rockchip/linux-rockchip> at commit
-  `ea135f2edfaf9e1c29c47e88e2d9fa4f8404fda5`, tag **`pi-desktop-7.0`** (the same commit as `pi-desktop-6.5`). That is [armbian/linux-rockchip](https://github.com/armbian/linux-rockchip)
+  `ea135f2edfaf9e1c29c47e88e2d9fa4f8404fda5`, tag **`pi-desktop-7.5`** (the same commit as `pi-desktop-7.0` and `pi-desktop-6.5`). That is [armbian/linux-rockchip](https://github.com/armbian/linux-rockchip)
   branch `rk-6.1-rkr7.2` at `44bbd021d7808cab93d1f2d64c1f092038257576` (Linux 6.1.172, Rockchip BSP release
   rkr7.2) merged with upstream stable `v6.1.189` (merge commit `7b6195db`, plus "Adapt vendor drivers to interface
   changes in stable 6.1.189", `f3411423`, the 5.0–6.0 kernel, tag `pi-desktop-5.0`), then merged with upstream stable
   `v6.1.191` (merge commit `adcf1751`) plus one commit, "Adapt vendor drivers to interface changes in stable 6.1.191"
   (`ea135f2`). On top of it the framework applies Armbian's own vendor-kernel patch set
-  (`patch/kernel/rk35xx-vendor-6.1/`) and its driver step, then the 37 patches in
+  (`patch/kernel/rk35xx-vendor-6.1/`) and its driver step, then the 40 patches in
   `userpatches/kernel/rk35xx-vendor-6.1/`, with `userpatches/linux-rk35xx-vendor.config` and the hooks named
-  above (the resulting `/boot/config` is in `kernel-config/`). The tags `pi-desktop-7.0` and `pi-desktop-6.5` are the bare base the framework
-  patches: the 37 patches live only in `userpatches/kernel/` (the 5.0 tag carried its patches as commits too, all but 0016,
+  above (the resulting `/boot/config` is in `kernel-config/`). The tags `pi-desktop-7.5`, `pi-desktop-7.0` and `pi-desktop-6.5` are the bare base the framework
+  patches: the 40 patches live only in `userpatches/kernel/` (the 5.0 tag carried its patches as commits too, all but 0016,
   which changes files that Armbian's driver step adds to the tree during the build). The 4.0 kernel is the tag
   `pi-desktop-4.0` in the same repository.
 
@@ -196,10 +197,18 @@ package is ARM's proprietary driver as packaged by Rockchip and is not built fro
   | 0026 drm/rockchip: dw_hdmi_qp: honour the standard "max bpc" property for HDR output; vop2: `hdr_passthrough` module parameter | both inert by default; for colour-managed compositors (the KWin HDR experiments) |
   | 0027 ext4: mballoc: handle NULL from `__filemap_get_folio()` on 6.1.y | 6.1.191's mballoc folio backport tests `IS_ERR()` where 6.1.y still returns NULL: without this a buddy-bitmap cache miss (any allocation after memory pressure) is a kernel NULL dereference |
   | 0028 Revert "net: mac80211: Added p2p0 for ap mode in softmac" | Rockchip's mac80211 added a second station netdev ("p2p%d") on every P2P-capable card; on the 5 Plus's AX210 both got the same udev name, only one could be up, and a saved network stopped reconnecting when the name moved (sent to Armbian: linux-rockchip #621) |
+  | 0029 arm64: dts: rockchip: orangepi-5-plus: mux the eMMC pins | the vendor tree leaves the eMMC pins unmuxed; with Orange Pi's SPI-flash loader a fitted eMMC module never appeared (5 Plus only: on the RK3588S boards, the 5 and 5B, these pads are shared with the SPI-flash controller) |
+  | 0030–0036 usb: xhci: isochronous error recovery | upstream fixes (Niklas Neronin, Michal Pecio) backported: skipped and missed isochronous transfers are given back and the ring moves on, for USB audio |
+  | 0037 usb: xhci: count the freed TRBs of a TD given back after an error mid TD | 6.1.y only: the ring's free count leaked TRBs after each such error, so the ring grew earlier than needed |
+  | 0038–0040 hwmon: pwm-fan: hysteresis and a kick-start; orangepi-5-plus: a fan table a small fan can follow | the 5 Plus fan no longer stops and starts at idle; 0039 also unregisters the system-monitor notifier on unbind |
+  | 0041 PM / devfreq: resume at the frequency from before suspend | upstream fix (Arun Iyengar, devfreq-next `b935dea2d6f5`, marked for stable): with the "performance" governor the GPU stayed at its 200 MHz idle (runtime-suspend) frequency after it first went idle |
+  | 0042 drm/panthor: close the suspend and resume windows in the devfreq clock guard | a GPU frequency change could reach the clock while the GPU was powering down or up, with the clock switched off; the board froze until its watchdog restarted it. 0043 changes the GPU's limits on its own, so it needs this fix |
+  | 0043 arm64: dts: rockchip: rk3588 panthor-gpu overlay: throttle the GPU for heat | the Panthor overlay left the GPU out of the 85 °C cooling map, so only the CPUs were throttled; needs 0042 |
 
   0002 (a device-tree CMA bump) was in 4.0 and is gone: the image sets `cma=512M` on the kernel command line.
-  0012–0014 are Armbian's patches, refreshed; 0023–0025 are upstream fixes; 0001, 0003–0011, 0015–0017, 0020–0022,
-  0026–0028 are Plaid Pi's (0028 reverts a Rockchip BSP commit). 0018 and 0019 were never used.
+  0012–0014 are Armbian's patches, refreshed; 0023–0025, 0030–0036 and 0041 are upstream fixes; 0001, 0003–0011,
+  0015–0017, 0020–0022, 0026–0029, 0037–0040, 0042 and 0043 are Plaid Pi's (0028 reverts a Rockchip BSP commit).
+  0018 and 0019 were never used.
 
 - **U-Boot**: Armbian's build of [radxa/u-boot](https://github.com/radxa/u-boot) branch `next-dev-v2024.10`,
   commit `39cd993e5d6296635438e84f4576b3a9bf76f86e` (pinned by the same config hook), with the framework's own
@@ -212,7 +221,7 @@ package is ARM's proprietary driver as packaged by Rockchip and is not built fro
 
 ## Notes for whoever rebuilds this
 
-- `PIDESKTOP_VERSION="7.0"` in `config-pidesktop3.conf` is the version string the image shows
+- `PIDESKTOP_VERSION="7.5"` in `config-pidesktop3.conf` is the version string the image shows
   (`/etc/os-release`, MOTD, `/etc/issue`, fastfetch). The board config is still called `pidesktop3` — that is
   the `./compile.sh` argument, not the version — and the internal names (`pidesktop-*` scripts, `pi-desktop`
   paths, the `Pi-Desktop_…` output image name) stay as they were; only the user-visible name changed to Plaid Pi.
