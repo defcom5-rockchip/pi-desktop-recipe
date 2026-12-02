@@ -1,0 +1,6 @@
+# Plaid Pi (KDE edition): Dolphin opens the folder it is asked for (Network Drive's folder button, a browser's "show in
+# folder", a file manager link) and not the tabs of the last session as well. A restored smb:// tab asks for that share's
+# password each time Dolphin starts, even when the folder asked for is a network drive that needs none (2026-12-01).
+# In Configure Dolphin…, page Interface, "Show on startup" lets each user turn session restore back on.
+[General]
+RememberOpenedTabs=false
