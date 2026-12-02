@@ -21,13 +21,13 @@ Comment:
     terminal logo, the pi-desktop logo, the installer icons and the Cinemosk icon): CC BY-SA 4.0.
   * Kernel: Armbian's linux-rockchip branch rk-6.1-rkr7.2 at commit 44bbd021d7808cab93d1f2d64c1f092038257576,
     merged with upstream stable Linux 6.1.191, with the Plaid Pi patches (GPL-2.0). Complete source:
-    https://github.com/defcom5-rockchip/linux-rockchip tag pi-desktop-7.0, and the patches in the recipe
+    https://github.com/defcom5-rockchip/linux-rockchip tag pi-desktop-7.5, and the patches in the recipe
     repository (userpatches/kernel/).
   * Boot loader: Armbian's build of radxa/u-boot branch next-dev-v2024.10 commit 39cd993e5d6296635438e84f4576b3a9bf76f86e,
     unmodified (GPL-2.0+), with Rockchip's binary boot blobs (rkbin, Rockchip's licence).
   * Packages Plaid Pi rebuilt or patched (sources in the recipe repository): gnome-control-center (+pd3),
     Rhythmbox 3.5.1, PipeWire 1.6.12 / WirePlumber 0.5.18 (upstream PipeWire 1.6.12 on Debian's 1.6.9-2
-    packaging, rebuilt as ~pd66; Debian's WirePlumber 0.5.18-1, rebuilt as ~pd55), rockchip-vaapi 4.0.0 (https://github.com/defcom5-rockchip/rockchip-vaapi),
+    packaging, rebuilt as ~pd66; Debian's WirePlumber 0.5.18-1, rebuilt as ~pd55), rockchip-vaapi 4.5.0 (https://github.com/defcom5-rockchip/rockchip-vaapi),
     librockchip-mpp +pd35 (nine Plaid Pi patches: AV1 deferred refresh, the VP9 frame-label wrap of
     rockchip-linux/mpp PR #976, and AV1 film grain from rockchip-linux/mpp issue #974; Apache-2.0), librga (rebuilt for 26.04), the libmali-hook shim,
     GStreamer 1.28.9 (core, base, good, bad, ugly, libav: upstream 1.28.9 on Ubuntu 26.04's 1.28.2 packaging, rebuilt as
