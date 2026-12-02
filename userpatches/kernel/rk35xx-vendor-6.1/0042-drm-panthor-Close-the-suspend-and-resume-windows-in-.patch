@@ -1,0 +1,149 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Plaid Pi <286489597+defcom5-rockchip@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 12:52:45 +0000
+Subject: [PATCH] drm/panthor: Close the suspend and resume windows in the
+ devfreq clock guard
+
+Commit 9b2f5ac342ae ("RFC: drm/panthor: Do not set clk rate when device
+is suspended") skips the clock write while pm_runtime_suspended() is
+true. That check is false for all of RPM_SUSPENDING and RPM_RESUMING,
+and the GPU clocks are off, and PD_GPU may be down, for part of both:
+
+  suspend: panthor_devfreq_suspend() -> clocks disabled
+           -> genpd powers PD_GPU off -> RPM_SUSPENDED
+  resume:  RPM_RESUMING -> genpd powers PD_GPU on -> clocks enabled
+           -> panthor_devfreq_resume()
+
+A devfreq update landing in either window passes the check and changes
+SCMI_CLK_GPU with the clock gated or the domain off, the fault the RFC
+was written to prevent. Any devfreq update can land there: a PM QoS
+change (min_freq or max_freq, the devfreq cooling device), a governor
+change, or a userspace governor write. On an Orange Pi 5 Plus with the
+performance governor, toggling the GPU cooling device state while a
+bursty GPU load let the GPU runtime-suspend every cycle reset the board
+within a minute, with nothing logged.
+
+Track whether the clocks are on in struct panthor_devfreq, under a
+mutex that panthor_devfreq_target() holds across the rate change.
+panthor_devfreq_suspend() clears the flag after the devfreq core has
+parked the GPU at its suspend frequency and before the caller turns the
+clocks off. panthor_devfreq_resume() sets it after the caller has
+turned the clocks on and before the devfreq core restores the rate.
+panthor_devfreq_suspend() is already called right before the clocks are
+disabled (in panthor_device_suspend() and in the error path of
+panthor_device_resume()), and panthor_devfreq_resume() right after they
+are enabled (in panthor_device_resume()). Those are also the
+system-sleep callbacks (DEFINE_RUNTIME_DEV_PM_OPS uses
+pm_runtime_force_suspend() and pm_runtime_force_resume()), so the
+guard covers system sleep too.
+
+A rate change requested while the clocks are off is not applied to the
+hardware. The devfreq core records it as the frequency to resume at
+(resume_freq, because the RK3588 GPU OPP table has opp-suspend), and
+devfreq_resume_device() applies it once the clocks are back on.
+
+Fixes: 9b2f5ac342ae ("RFC: drm/panthor: Do not set clk rate when device is suspended")
+Assisted-by: LLM
+---
+ drivers/gpu/drm/panthor/panthor_devfreq.c | 53 +++++++++++++++++++++--
+ 1 file changed, 49 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/gpu/drm/panthor/panthor_devfreq.c b/drivers/gpu/drm/panthor/panthor_devfreq.c
+index c0765374906d7..639cfd64e3530 100644
+--- a/drivers/gpu/drm/panthor/panthor_devfreq.c
++++ b/drivers/gpu/drm/panthor/panthor_devfreq.c
+@@ -42,6 +42,18 @@ struct panthor_devfreq {
+ 	 * and panthor_devfreq_record_{busy,idle}().
+ 	 */
+ 	spinlock_t lock;
++
++	/**
++	 * @clk_lock: Serializes clock rate changes against the PM callbacks
++	 * turning the GPU clocks off and on. Protects @clks_on.
++	 */
++	struct mutex clk_lock;
++
++	/**
++	 * @clks_on: True while the GPU clocks are enabled, so a rate change
++	 * can reach the hardware.
++	 */
++	bool clks_on;
+ };
+ 
+ static void panthor_devfreq_update_utilization(struct panthor_devfreq *pdevfreq)
+@@ -63,17 +75,32 @@ static int panthor_devfreq_target(struct device *dev, unsigned long *freq,
+ 				  u32 flags)
+ {
+ 	struct panthor_device *ptdev = dev_get_drvdata(dev);
++	struct panthor_devfreq *pdevfreq = ptdev->devfreq;
+ 	struct dev_pm_opp *opp;
+-	int err;
++	int err = 0;
+ 
+ 	opp = devfreq_recommended_opp(dev, freq, flags);
+ 	if (IS_ERR(opp))
+ 		return PTR_ERR(opp);
+ 	dev_pm_opp_put(opp);
+ 
+-	err = dev_pm_opp_set_rate(dev, *freq);
+-	if (!err)
+-		ptdev->current_frequency = *freq;
++	/*
++	 * Changing the rate of the gated GPU clock, or with PD_GPU down, can
++	 * take the SoC down. While the clocks are off, leave the hardware
++	 * alone. With opp-suspend in the OPP table (as on RK3588), the devfreq
++	 * core records *freq as the frequency to resume at, and
++	 * devfreq_resume_device() applies it after panthor_devfreq_resume()
++	 * has seen the clocks back on.
++	 */
++	mutex_lock(&pdevfreq->clk_lock);
++	if (pdevfreq->clks_on) {
++		err = dev_pm_opp_set_rate(dev, *freq);
++		if (!err)
++			ptdev->current_frequency = *freq;
++	} else {
++		dev_dbg(dev, "clocks off, rate change to %lu Hz deferred\n", *freq);
++	}
++	mutex_unlock(&pdevfreq->clk_lock);
+ 
+ 	return err;
+ }
+@@ -204,6 +231,10 @@ int panthor_devfreq_init(struct panthor_device *ptdev)
+ 
+ 	spin_lock_init(&pdevfreq->lock);
+ 
++	ret = drmm_mutex_init(&ptdev->base, &pdevfreq->clk_lock);
++	if (ret)
++		return ret;
++
+ 	panthor_devfreq_reset(pdevfreq);
+ 
+ 	cur_freq = clk_get_rate(ptdev->clks.core);
+@@ -297,6 +328,11 @@ void panthor_devfreq_resume(struct panthor_device *ptdev)
+ 
+ 	panthor_devfreq_reset(pdevfreq);
+ 
++	/* The caller has just turned the clocks on. */
++	mutex_lock(&pdevfreq->clk_lock);
++	pdevfreq->clks_on = true;
++	mutex_unlock(&pdevfreq->clk_lock);
++
+ 	drm_WARN_ON(&ptdev->base, devfreq_resume_device(pdevfreq->devfreq));
+ }
+ 
+@@ -308,6 +344,15 @@ void panthor_devfreq_suspend(struct panthor_device *ptdev)
+ 		return;
+ 
+ 	drm_WARN_ON(&ptdev->base, devfreq_suspend_device(pdevfreq->devfreq));
++
++	/*
++	 * The caller turns the clocks off next, and genpd may then power
++	 * PD_GPU down. Taking clk_lock waits for a rate change in flight;
++	 * later ones are deferred until resume.
++	 */
++	mutex_lock(&pdevfreq->clk_lock);
++	pdevfreq->clks_on = false;
++	mutex_unlock(&pdevfreq->clk_lock);
+ }
+ 
+ void panthor_devfreq_record_busy(struct panthor_device *ptdev)
