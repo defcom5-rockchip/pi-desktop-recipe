@@ -43,7 +43,7 @@
     { "type": "custom", "format": "{#1;38;2;232;80;32}// SCREEN - GPU //" },
     { "type": "display", "key": "DISPLAY" },
     { "type": "gpu",     "key": "GPU", "temp": true },
-    { "type": "command", "key": "MALI", "text": "echo \"libmali $(dpkg-query -W -f='${binary:Package} ${Version}\\n' 'libmali-valhall-*' 2>/dev/null | head -1 | sed 's/libmali-valhall-//; s/^g610-//') · OpenGL ES 3.2\"" },
+    { "type": "command", "key": "MALI", "text": "c=${XDG_RUNTIME_DIR:+$XDG_RUNTIME_DIR/plaid-fastfetch-mali}; if [ -n \"$c\" ] && [ -s \"$c\" ] && [ \"$c\" -nt /var/lib/dpkg/status ]; then cat \"$c\"; exit 0; fi; s=$(dpkg-query -W -f='${db:Status-Status} ${binary:Package} ${Version}\\n' 'libmali-valhall-*' 2>/dev/null | sed -n 's/^installed //p' | head -1); if [ -e /dev/mali0 ] && [ -n \"$s\" ]; then l=\"libmali $(echo \"$s\" | sed 's/libmali-valhall-//; s/^g610-//') · OpenGL ES 3.2\"; else o=$(timeout 2 eglinfo -B -p surfaceless 2>/dev/null); r=$(echo \"$o\" | sed -n 's/^OpenGL ES profile renderer: //p' | head -1); v=$(echo \"$o\" | sed -n 's/^OpenGL ES profile version: OpenGL ES \\([0-9.]*\\) Mesa \\([0-9.]*\\).*/Mesa \\2 · OpenGL ES \\1/p' | head -1); case \"$r\" in *'(Panfrost)') r=Panfrost ;; esac; l=${v:+$r · $v}; fi; echo \"${l:-not detected}\"; if [ -n \"$c\" ] && [ -n \"$l\" ]; then printf '%s\\n' \"$l\" 2>/dev/null > \"$c\"; fi; :" },
 
     { "type": "custom", "format": "{#1;38;2;232;80;32}// VIDEO - AUDIO //" },
     { "type": "command", "key": "VAAPI", "text": "echo \"rockchip-vaapi $(dpkg-query -W -f='${Version}' rockchip-vaapi 2>/dev/null) · HEVC/VP9/AV1/H.264 HW\"" },
