@@ -146,7 +146,7 @@ GNOME); `PIDESKTOP_GPU_STACK=panthor|mali|mesa` picks the GPU stack (KDE default
 `userpatches/overlay/pidesktop/debs/`, the patched `libmali-hook.so.1.9.0` under `overlay/pidesktop/gpu/`,
 `libpidesktop-ffmali.so.1` under `overlay/pidesktop/firefox/ffmali/`, the screensaver video under
 `overlay/pidesktop/usr/share/pi-desktop/screensaver/`, and the Orange Pi 5 Plus boot blobs (DDR init v1.24 and BL31 v1.56
-from rockchip-linux/rkbin; their licence is `userpatches/rkbin/LICENSE.TXT`) under `userpatches/rkbin/`, and the two
+from rockchip-linux/rkbin; their licence is `userpatches/rkbin/LICENSE`) under `userpatches/rkbin/`, and the two
 guides (Pure Audio, discs) as PDFs. They are published as the GitHub
 release **`inputs-7.5`** of this repository, and `fetch-inputs.sh` fetches them into place (GitHub stores release
 assets with `~` in the name replaced by `.`, so the script requests `pipewire_1.6.12-1.pd66_arm64.deb` and saves it

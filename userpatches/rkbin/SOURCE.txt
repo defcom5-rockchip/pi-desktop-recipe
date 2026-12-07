@@ -6,4 +6,5 @@ Rockchip pairs these two in RKBOOT/RK3588MINIALL.ini (DDR) and RKTRUST/RK3588TRU
 - rk3588_bl31_v1.56.elf                         git blob 5133d07566cb4605cc57b49865f6042bf856ddf3, "v2.3-975-g6c06d3bad ... fwver: v1.56"
 Release notes: doc/release/RK3588_EN.md (DDR v1.21-v1.24: training stability, v1.23 "important" MR4 derate at high
 temperature, v1.24 PRBS/RX VREF/1-CS >= 3 GB fix; BL31 v1.49-v1.56: suspend UART, BUSCRU_SRST save/restore, aclk_vop_root).
-License: Rockchip's rkbin redistribution terms (binary-only).
+License: the LICENSE file of rockchip-linux/rkbin at that commit (git blob f62330155a581ea22aed1c41ce9ca32eed23164f),
+kept here as LICENSE: use, copying and distribution are allowed; no reverse engineering; notices must stay.
