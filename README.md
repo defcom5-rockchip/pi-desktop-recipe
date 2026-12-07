@@ -11,7 +11,9 @@ Linux 6.1.191 (kernel version string `6.1.191-vendor-rk35xx`) — plus the Plaid
   keep Armbian's out-of-tree WiFi drivers building on stable 6.1.y, the 6.1.191 follow-ups (Bluetooth MGMT use-after-frees,
   the ext4 buddy-cache NULL dereference, bcmdhd's duplicate cipher suites, the stmmac statistics reset), the Orange Pi 5
   Plus display clock tree, eMMC pins and fan table, mainline's xHCI isochronous error recovery (USB audio), and the
-  GPU fixes for resume frequency, clock guard and heat throttling (`userpatches/kernel/rk35xx-vendor-6.1/`, 40 patches),
+  GPU fixes for resume frequency, clock guard and heat throttling (`userpatches/kernel/rk35xx-vendor-6.1/`, 40 patches:
+  25 are Plaid Pi's, 3 are Armbian's and 12 are upstream fixes carried as backports; the kernel table below names the
+  authors),
 - GNOME edition: the ARM Mali G610 userspace driver (libmali, wayland-gbm) with a small `EGL_EXT_device_query` shim in the
   libmali hook, and `libpidesktop-ffmali`, a library the Firefox launcher loads so the unmodified Firefox, once the
   user installs it, runs on the GPU and decodes 8- and 10-bit video on the VPU,
@@ -192,8 +194,8 @@ package is ARM's proprietary driver as packaged by Rockchip and is not built fro
   | 0017 Bluetooth: hci_h4: rate-limit "Frame reassembly failed" | one UART power-cycle under a live hci device no longer floods the journal (hundreds of thousands of lines) |
   | 0020 arm64: dts: orangepi-5-plus: source vp0 dclk from v0pll | the Orange Pi 5 Plus counterpart of 0005: 4K@120 pixel clock on the 5 Plus |
   | 0021 bcmdhd: list each BIP_GMAC cipher suite once | stable 6.1.191 rejects a wiphy with duplicate cipher suites; without this the AP6275P driver fails to register and the board has no Wi-Fi (sent to Armbian: linux-rockchip #620) |
-  | 0022 net: stmmac: don't clear the network statistics in .ndo_open | 6.1.191's per-cpu statistics: the vendor driver's memset cleared live counters (the Orange Pi 5B's wired port) |
-  | 0023–0025 Bluetooth: MGMT: fix possible use-after-frees, the set_mesh crash and the command-list corruption | upstream fixes (Luiz Augusto von Dentz) backported to this tree |
+  | 0022 net: stmmac: don't clear the network statistics in .ndo_open | upstream fix (Jisheng Zhang, mainline `2eb85b750512`), backported: with 6.1.191's per-cpu statistics the vendor driver's memset cleared live counters (the Orange Pi 5B's wired port) |
+  | 0023–0025 Bluetooth: MGMT: fix possible use-after-frees, the set_mesh crash and the command-list corruption | upstream fixes (Luiz Augusto von Dentz, Pauli Virtanen, Wang Tao) backported to this tree |
   | 0026 drm/rockchip: dw_hdmi_qp: honour the standard "max bpc" property for HDR output; vop2: `hdr_passthrough` module parameter | both inert by default; for colour-managed compositors (the KWin HDR experiments) |
   | 0027 ext4: mballoc: handle NULL from `__filemap_get_folio()` on 6.1.y | 6.1.191's mballoc folio backport tests `IS_ERR()` where 6.1.y still returns NULL: without this a buddy-bitmap cache miss (any allocation after memory pressure) is a kernel NULL dereference |
   | 0028 Revert "net: mac80211: Added p2p0 for ap mode in softmac" | Rockchip's mac80211 added a second station netdev ("p2p%d") on every P2P-capable card; on the 5 Plus's AX210 both got the same udev name, only one could be up, and a saved network stopped reconnecting when the name moved (sent to Armbian: linux-rockchip #621) |
@@ -206,8 +208,11 @@ package is ARM's proprietary driver as packaged by Rockchip and is not built fro
   | 0043 arm64: dts: rockchip: rk3588 panthor-gpu overlay: throttle the GPU for heat | the Panthor overlay left the GPU out of the 85 °C cooling map, so only the CPUs were throttled; needs 0042 |
 
   0002 (a device-tree CMA bump) was in 4.0 and is gone: the image sets `cma=512M` on the kernel command line.
-  0012–0014 are Armbian's patches, refreshed; 0023–0025, 0030–0036 and 0041 are upstream fixes; 0001, 0003–0011,
-  0015–0017, 0020–0022, 0026–0029, 0037–0040, 0042 and 0043 are Plaid Pi's (0028 reverts a Rockchip BSP commit).
+  0012–0014 are Armbian's patches (0012 refreshed for 6.1.189; 0013 and 0014 unchanged). 0022–0025, 0030–0036 and 0041
+  are upstream fixes, and each patch file names its author (0041 is from the devfreq maintainer's tree and not yet in
+  a released kernel). The other 25 are Plaid Pi's: 0001, 0003–0011, 0015–0017, 0020, 0021, 0026–0029, 0037–0040, 0042
+  and 0043. Of these, 0003 is based on jamautt's work in Joshua-Riek/ubuntu-rockchip pull request 1326, and 0028
+  reverts a Rockchip BSP commit.
   0018 and 0019 were never used.
 
 - **U-Boot**: Armbian's build of [radxa/u-boot](https://github.com/radxa/u-boot) branch `next-dev-v2024.10`,
