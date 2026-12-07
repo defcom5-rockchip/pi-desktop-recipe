@@ -1,7 +1,8 @@
 # Pi-Desktop "Plaid" branding
 
 Artwork © 2026 defcom5-rockchip, licensed CC BY-SA 4.0.
-(That line covers every file in this directory, `make-logo.py` included.)
+(That line covers every file in this directory, `make-logo.py` included, except `pi-desktop.plymouth`: that is
+Plymouth's `spinner.plymouth` with keys from its `bgrt.plymouth`, edited, and stays GPL-2.0-or-later.)
 
 The logo is the Plaid tartan swatch from the fastfetch terminal art (`plaid_logo.py`: same palette,
 same sett, same soft 2/2 twill) inside the rounded square used by the installer icons

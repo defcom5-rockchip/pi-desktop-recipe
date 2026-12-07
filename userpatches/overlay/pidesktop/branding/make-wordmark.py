@@ -2,7 +2,7 @@
 # Plaid Pi wordmark: the tartan pi logo (pi-desktop.svg) followed by "Plaid Pi" in DejaVu Sans Bold, as filled
 # paths (no fonts at render time), in a 400 x 64 viewBox like the distro wordmarks GDM shows under the login box.
 # Two colourways: -dark (cream text, for dark backgrounds such as the GDM greeter) and the plain one (charcoal text).
-# Artwork (c) 2026 defcom5-rockchip, CC BY-SA 4.0, like everything in this directory.
+# Artwork (c) 2026 defcom5-rockchip, CC BY-SA 4.0, like the rest of the artwork in this directory.
 #   python3 make-wordmark.py            -> writes plaid-pi-logo-text.svg and plaid-pi-logo-text-dark.svg here
 import importlib.util
 import os
