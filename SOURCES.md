@@ -7,8 +7,10 @@ edition, read from the image file); `manifest/packages-6.0.tsv` is the 6.0 (Oran
 
 Three kinds of components appear in the image:
 
-1. **This repository** — the recipe, scripts, units and patches. GPL-3.0-or-later (`LICENSE`); artwork
-   CC BY-SA 4.0 (`ARTWORK.md`).
+1. **This repository** — the recipe, scripts and units: GPL-3.0-or-later (`LICENSE`); artwork CC BY-SA 4.0
+   (`ARTWORK.md`). Plaid Pi's patches to other projects carry the licence of the files they change (kernel: GPL-2.0; mpv:
+   LGPL-2.1-or-later), `libpidesktop-ffmali` is LGPL-2.1-or-later and Pure Audio is MIT. Other people's files kept
+   here are listed under "Third-party files in this repository".
 2. **Pre-built inputs** — the 67 files in `userpatches/INPUTS.sha256`, attached to the `inputs-7.5`
    release. Each is listed below with its origin and licence.
 3. **Archive packages** — everything else is installed at build time from Ubuntu's archive
@@ -16,6 +18,25 @@ Three kinds of components appear in the image:
    `mozillateam/ppa` for Firefox) and Armbian's own BSP/kernel/U-Boot packages built by the framework.
    `manifest/packages-7.5-kde.tsv` has every package and version; `manifest/apt-sources-7.5-kde.txt` has the
    archives and pins the image updates from. Their sources are the respective archives' source packages.
+
+## Third-party files in this repository
+
+Some files kept in git are other people's work, or are based on it. They keep their own licences; the
+GPL-3.0-or-later and CC BY-SA 4.0 statements above do not cover them. Paths are under `userpatches/`.
+
+| Files | Whose, and from where | Licence |
+| --- | --- | --- |
+| `overlay/pidesktop/usr/share/gnome-shell/extensions/dhruva@narkagni/` | Dhruva 3.1 by NarkAgni, <https://github.com/narkagni/dhruva> at commit 95462d4, with one Plaid Pi change (`src/core/autohide/EdgeDetection.js`, 2026-10-13) | GPL-3.0-or-later (its `LICENSE` is in the folder) |
+| `overlay/pidesktop/usr/share/icons/Plaid/` | The Adwaita icon theme's folder icons (GNOME Project), recoloured | CC BY-SA 3.0 US or LGPL-3.0-only, at your option (its `COPYING`) |
+| `overlay/pidesktop/kde/look-and-feel/org.plaidpi.desktop/` | Based on KDE's Breeze Dark (KDE Visual Design Group) | GPL-2.0-or-later |
+| `overlay/pidesktop/branding/pi-desktop.plymouth` | Plymouth's `spinner.plymouth` with the firmware-logo keys of its `bgrt.plymouth`, both as shipped by Ubuntu, edited: the Plaid colours and images | GPL-2.0-or-later |
+| `kernel/rk35xx-vendor-6.1/0012`–`0014` | Armbian's rtw88 patches (Patrick Yavitz, SuperKali, and the authors named inside 0012): 0012 refreshed for 6.1.189, 0013 and 0014 unchanged | GPL-2.0 OR BSD-3-Clause, as the rtw88 driver's files say (`Kconfig` and `sdio_ids.h`: GPL-2.0) |
+| `kernel/rk35xx-vendor-6.1/0022`–`0025`, `0030`–`0036`, `0041` | Fixes from upstream Linux, backported (0041 from the devfreq maintainer's tree, not yet in a released kernel); each file names its author and the upstream commit | GPL-2.0 |
+| `gst-plugins-good/patches/flacparse-fix-resync-after-seek.patch` | GStreamer commit ef0f99387318 by Sebastian Dröge | LGPL-2.0-or-later (the patched file's own header; the packages are LGPL-2.1-or-later) |
+| `backports-2026-11/sources/` | Debian and Ubuntu source packaging of each package, with Plaid Pi's changes (listed in `backports-2026-11/README.md`) | Per package (`debian/copyright` inside each) |
+| `customize-image.sh.armbian-example`, `config-example.conf` | The Armbian build framework's own templates, unchanged and not used by the build | GPL-2.0 |
+| `linux-rk35xx-vendor.config`, `bootenv/rk35xx.txt` | Armbian's files with Plaid Pi's changes (`RT_GROUP_SCHED` off, the lockup and hung-task detectors on; one boot argument line). The three `kernel-config/config-*` files at the top level are that kernel config as each build wrote it out | GPL-2.0 |
+| `rkbin/LICENSE` | Rockchip's licence for the two Orange Pi 5 Plus boot blobs (the blobs themselves are pre-built inputs, below) | Rockchip's own terms (the file itself) |
 
 ## Pre-built inputs
 

@@ -50,7 +50,7 @@ at build time, or is a pre-built input attached to a GitHub release of this repo
 | `userpatches/overlay/pidesktop/firefox/ffmali/` | `libpidesktop-ffmali`: source (`libpidesktop-ffmali.c`), `build.sh`, README and the board probe. The built `libpidesktop-ffmali.so.1` is a build input. |
 | `userpatches/overlay/pidesktop/debs/` | The pre-built `.deb` inputs (`gcc/`, `gstreamer/`, `media/`, `pipewire/`, `pro-updates/`, `rhythmbox/` and the libmali package); fetched by `fetch-inputs.sh`, not in git. |
 | `userpatches/kernel/rk35xx-vendor-6.1/` | The 40 kernel patches applied on top of the pinned kernel source. |
-| `userpatches/linux-rk35xx-vendor.config` | The kernel config fed to the build (Armbian's `config/kernel/linux-rk35xx-vendor.config` plus `RT_GROUP_SCHED` off and the lockup detector on). Two hooks in the config file adjust it further: `armbian_kernel_config__zz_pidesktop_no_rt_group_sched` keeps the framework from switching `RT_GROUP_SCHED` back on; `armbian_kernel_config__zz_pidesktop_hardening` turns on Yama, hardened usercopy, slab freelist hardening/randomisation and `init_on_alloc`, and builds the Mali kernel driver without its debug options. |
+| `userpatches/linux-rk35xx-vendor.config` | The kernel config fed to the build (Armbian's `config/kernel/linux-rk35xx-vendor.config` plus `RT_GROUP_SCHED` off and the lockup and hung-task detectors on). Two hooks in the config file adjust it further: `armbian_kernel_config__zz_pidesktop_no_rt_group_sched` keeps the framework from switching `RT_GROUP_SCHED` back on; `armbian_kernel_config__zz_pidesktop_hardening` turns on Yama, hardened usercopy, slab freelist hardening/randomisation and `init_on_alloc`, and builds the Mali kernel driver without its debug options. |
 | `userpatches/bootenv/rk35xx.txt` | Boot environment (`cma=512M`, FRL poll off); `customize-image.sh` adds `rockchipdrm.allow_frl=1` to the image's boot arguments. |
 | `userpatches/gcc/` | The gnome-control-center patch and the script that rebuilds the `+pd3.4` packages. |
 | `userpatches/rhythmbox/` | The Rhythmbox 3.5.1 build script and its one patch. |
@@ -251,11 +251,15 @@ package is ARM's proprietary driver as packaged by Rockchip and is not built fro
 
 - The recipe — `customize-image.sh`, the config and hooks, the overlay scripts and units, the kernel patches'
   build glue and the helper scripts in this repository — is **GPL-3.0-or-later** ([LICENSE](LICENSE)).
-  The kernel patches themselves are contributions to a GPL-2.0 kernel tree and carry that licence.
-  `libpidesktop-ffmali` and the mpv patches are LGPL-2.1-or-later (see [SOURCES.md](SOURCES.md)).
+  Patches to other projects (the kernel, mpv, gnome-control-center, Rhythmbox, the libmali hook) carry the licence of
+  the files they change: GPL-2.0 for the kernel, LGPL-2.1-or-later for mpv. `libpidesktop-ffmali` is
+  LGPL-2.1-or-later (see [SOURCES.md](SOURCES.md)).
 - The Plaid Pi artwork (wallpaper, screensaver video, terminal logo, logo and wordmark, installer icons) is
   **CC BY-SA 4.0** ([ARTWORK.md](ARTWORK.md), [LICENSES/CC-BY-SA-4.0.txt](LICENSES/CC-BY-SA-4.0.txt)).
 - Rebuilt and third-party binaries keep their own licences, listed per item in [SOURCES.md](SOURCES.md).
+- Some files in git are other people's work under their own licences (the Dhruva dock, the recoloured Adwaita folder
+  icons, the Breeze-based Plasma look, upstream and Armbian kernel patches, Armbian's templates): they are listed under
+  "Third-party files in this repository" in [SOURCES.md](SOURCES.md).
 - Ubuntu, Armbian, GNOME, Rockchip, Orange Pi, ARM and Mali are trademarks of their owners. The image is an
   independent build and is not endorsed by any of them.
 

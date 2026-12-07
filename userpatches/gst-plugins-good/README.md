@@ -20,5 +20,6 @@ prepends the `+pd1` changelog entry and runs `dpkg-buildpackage -b` with the tes
 source tree in WORKDIR; `dpkg-source -b` on it produces the patched source package (`.dsc`, `.orig.tar.xz`,
 `.debian.tar.xz`) that is published with the Pi-Desktop release.
 
-**Licence:** LGPL-2.1-or-later (the patch is upstream's). Not held on the image: a newer Ubuntu security update of
-gst-plugins-good replaces it, and the first-boot check reports which build is present.
+**Licence:** LGPL-2.0-or-later, as the patched file's header says (the patch is upstream's). Not held on the image:
+a newer Ubuntu security update of gst-plugins-good replaces it, and the first-boot check reports which build is
+present.
