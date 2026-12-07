@@ -41,7 +41,7 @@ for p in "$PD"/*.patch; do cp "$p" debian/patches/; basename "$p" >> debian/patc
   printf '    FLAC file without a SEEKTABLE could take an invalid frame for a valid\n'
   printf '    frame of size 0 and stop playback ("Internal data stream error").\n'
   printf '    GStreamer work item 5314.\n\n'
-  printf ' -- defcom5-rockchip <286489597+defcom5-rockchip@users.noreply.github.com>  %s\n\n' "${PDDATE:-$(date -R)}"
+  printf ' -- defcom5-rockchip <286489597+defcom5-rockchip@users.noreply.github.com>  %s\n\n' "${PDDATE:-$(date -uR)}"
   cat debian/changelog; } > debian/changelog.new && mv debian/changelog.new debian/changelog
 echo "prepared: $(dpkg-parsechangelog -S Version) with $(ls "$PD"/*.patch | wc -l) Pi-Desktop patch(es)"
 if [ "$MODE" != --source-only ] && ! dpkg-checkbuilddeps 2>/tmp/gst-unmet.$$; then echo "build deps missing ($(tr ' ' '\n' < /tmp/gst-unmet.$$ | grep -c -- '-dev\|debhelper') or more): run  sudo bash $HERE/install-build-deps.sh  first"; rm -f /tmp/gst-unmet.$$; [ "$MODE" = --prepare-only ] && exit 0 || exit 2; fi

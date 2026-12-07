@@ -68,7 +68,7 @@ cp /root/pidesktop-power-screensaver.patch debian/patches/pidesktop-power-screen
 quilt push -a -q >/dev/null || [ \"\$(quilt top)\" = debian/patches/pidesktop-power-screensaver.patch ]
 echo \"quilt: top patch \$(quilt top)\"
 grep -q 'uses a screensaver instead of blanking the screen' panels/power/cc-power-panel.blp
-dpkg-parsechangelog -S Version | grep -qF '$VER' || dch -b -v '$VER' --distribution resolute 'Pi-Desktop: Power panel shows a Screensaver group (screensaver service settings) in place of Automatic Screen Blank. Wording: Pi-Desktop uses a screensaver instead of blanking the screen.'
+dpkg-parsechangelog -S Version | grep -qF '$VER' || TZ=UTC dch -b -v '$VER' --distribution resolute 'Pi-Desktop: Power panel shows a Screensaver group (screensaver service settings) in place of Automatic Screen Blank. Wording: Pi-Desktop uses a screensaver instead of blanking the screen.'
 echo \"version: \$(dpkg-parsechangelog -S Version)\"
 export DEB_BUILD_OPTIONS='nocheck parallel=8'
 rm -f debian/files   # stale entries from an earlier +pd3.x build make dpkg-genchanges fail after the debs are built

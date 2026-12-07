@@ -55,7 +55,7 @@ if [ -n "$MALI" ]; then printf '\noverride_dh_shlibdeps:\n\tdh_shlibdeps -- -x%s
   printf '    FUSE/CIFS/NFS paths; the 150 MiB default lasts ~30 s at 40 Mbit/s, too\n'
   printf '    little to ride out a NAS pause in high-bitrate scenes. Local files are\n'
   printf '    unaffected (no cache).\n\n'
-  printf ' -- defcom5-rockchip <286489597+defcom5-rockchip@users.noreply.github.com>  %s\n\n' "$(date -R)"
+  printf ' -- defcom5-rockchip <286489597+defcom5-rockchip@users.noreply.github.com>  %s\n\n' "$(date -uR)"
   printf '%s (%s) resolute; urgency=medium\n\n' "$SRC" "$UBV+pd1"
   printf '  * Pi-Desktop build for Arm'"'"'s Mali GL driver on RK3588 (Orange Pi 5B):\n'
   printf '    - d/p/0001-hwdec-dmabuf_interop_gl-integer-and-refused-plane-imports:\n'
