@@ -87,7 +87,7 @@ internals (`armbian_kernel_config` option arrays, `apt_find_upstream_package_ver
 2. Put this recipe in place and fetch the pre-built inputs:
 
    ```sh
-   git clone https://github.com/defcom5-rockchip/pi-desktop-recipe.git
+   git clone -b orangepi5-plus https://github.com/defcom5-rockchip/pi-desktop-recipe.git
    cp -r pi-desktop-recipe/userpatches .          # into the armbian-build checkout
    (cd pi-desktop-recipe && ./fetch-inputs.sh)    # downloads about 110 MB into pi-desktop-recipe/userpatches/…
    cp -r pi-desktop-recipe/userpatches .          # …so copy again, or run fetch-inputs.sh with the copy
