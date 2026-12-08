@@ -85,11 +85,14 @@ Comment: The complete source (libpidesktop-ffmali.c, build.sh, README) is instal
 Files: /usr/share/plymouth/themes/pi-desktop/*
 Copyright: the Plymouth authors: 2006-2008 Red Hat, Inc., 2007-2008 Ray Strode and the others named in
  /usr/share/doc/plymouth/copyright
- 2026 defcom5-rockchip (the Plaid colours and logo in pi-desktop.plymouth)
+ 2009-2014 Daniel Baumann (debian/*, the packaging files, which hold Ubuntu's own pictures)
+ 2026 defcom5-rockchip (the edits to pi-desktop.plymouth)
 License: GPL-2.0-or-later
- Plymouth's spinner theme ("A theme designed by jimmac") as shipped by Ubuntu 26.04: its animation frames
- unchanged, and its descriptor, with keys from Plymouth's bgrt theme, edited for the Plaid colours and logo. The
- logo image in the same folder, bgrt-fallback.png, is Plaid Pi's artwork and is listed in the next paragraph.
+ The spinner theme of Ubuntu 26.04's plymouth package. Its descriptor is Plymouth's ("A theme designed by
+ jimmac"), with lines from Plymouth's bgrt theme, edited by Plaid Pi: name and description, fonts, colours, image
+ folder and watermark position. Its pictures are copied unchanged; the spinner frames, entry.png, lock.png and
+ keyboard.png among them are Ubuntu's own, which that package installs in place of Plymouth's.
+ The logo image in the same folder, bgrt-fallback.png, is Plaid Pi's artwork and is listed in the next paragraph.
  On Debian-based systems the full text is in /usr/share/common-licenses/GPL-2.
 
 Files: /usr/share/backgrounds/pi-desktop/* /usr/share/pi-desktop/screensaver/* /usr/share/pi-desktop/fastfetch/plaid.ans

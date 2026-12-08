@@ -889,7 +889,7 @@ log "after the GNOME Software purge, apt autoremove would remove: [$(apt-get -s 
 done
 log "branding: Ubuntu wallpapers hidden from the chooser ($(ls /usr/share/gnome-background-properties/*.pidesktop-hidden 2>/dev/null | wc -l) lists diverted); ubuntu-docs kept for GNOME Help"
 # Pi-Desktop logo (branding/, CC BY-SA 4.0): Settings > About (LOGO=pi-desktop), the login screen and the boot screen. The boot
-# theme derives from Ubuntu's spinner (plymouth's own GPL animation frames) with our watermark and fallback logo.
+# theme derives from Ubuntu's spinner (its descriptor is Plymouth's; its spinner frames and three dialog pictures are Ubuntu's own; all GPL-2+) with our fallback logo.
 BR="$OV"/branding
 if [[ -f $BR/pi-desktop.svg ]]; then
 	install -Dm0644 -o root -g root "$BR"/pi-desktop.svg /usr/share/icons/hicolor/scalable/apps/pi-desktop.svg
@@ -938,7 +938,7 @@ else
 fi
 if [[ -f $BR/pi-desktop.plymouth && -f $BR/plymouth-bgrt-fallback.png && -d /usr/share/plymouth/themes/spinner ]]; then
 	install -d /usr/share/plymouth/themes/pi-desktop
-	cp -a /usr/share/plymouth/themes/spinner/*.png /usr/share/plymouth/themes/pi-desktop/ 2>/dev/null   # plymouth's own throbber/animation/dialog frames (GPL)
+	cp -a /usr/share/plymouth/themes/spinner/*.png /usr/share/plymouth/themes/pi-desktop/ 2>/dev/null   # Ubuntu's spinner frames and the dialog pictures of its plymouth package (GPL-2+)
 	rm -f /usr/share/plymouth/themes/pi-desktop/watermark.png            # Ubuntu's small corner logo: gone, and ours shows once, centred
 	install -m0644 -o root -g root "$BR"/plymouth-bgrt-fallback.png /usr/share/plymouth/themes/pi-desktop/bgrt-fallback.png
 	install -m0644 -o root -g root "$BR"/pi-desktop.plymouth /usr/share/plymouth/themes/pi-desktop/pi-desktop.plymouth
