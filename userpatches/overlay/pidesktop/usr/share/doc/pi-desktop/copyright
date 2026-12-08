@@ -28,8 +28,9 @@ Comment:
   * Packages Plaid Pi rebuilt or patched (sources in the recipe repository): gnome-control-center (+pd3),
     Rhythmbox 3.5.1, PipeWire 1.6.12 / WirePlumber 0.5.18 (upstream PipeWire 1.6.12 on Debian's 1.6.9-2
     packaging, rebuilt as ~pd66; Debian's WirePlumber 0.5.18-1, rebuilt as ~pd55), rockchip-vaapi 4.5.0 (https://github.com/defcom5-rockchip/rockchip-vaapi),
-    librockchip-mpp +pd35 (nine Plaid Pi patches: AV1 deferred refresh, the VP9 frame-label wrap of
-    rockchip-linux/mpp PR #976, and AV1 film grain from rockchip-linux/mpp issue #974; Apache-2.0), librga (rebuilt for 26.04), the libmali-hook shim,
+    librockchip-mpp +pd35 (nine patches: Plaid Pi's AV1 deferred refresh and its VP9 frame-label wrap,
+    rockchip-linux/mpp PR #976, and the AV1 film-grain fix that lukaszsobala posted in rockchip-linux/mpp issue #974,
+    upstream commit 9b56348c by nyanmisaka; Apache-2.0), librga (rebuilt for 26.04), the libmali-hook shim,
     GStreamer 1.28.9 (core, base, good, bad, ugly, libav: upstream 1.28.9 on Ubuntu 26.04's 1.28.2 packaging, rebuilt as
     1.28.9-0ubuntu0~pd1; LGPL-2.1+, some plugins GPL), and mpv 0.42.0 (Ubuntu 26.04's mpv packaging, rebuilt with two
     patches, DVD-Audio enabled and Plaid Pi's mpv.conf as 0.42.0-1~pd4; GPL-3.0+ as linked) with libplacebo 7.387.0

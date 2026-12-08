@@ -20,7 +20,8 @@ Linux 6.1.191 (kernel version string `6.1.191-vendor-rk35xx`) — plus the Plaid
 - KDE edition (the 7.5 Orange Pi 5 Plus image): KDE Plasma 6.6 on Mesa's open Panthor driver (`PIDESKTOP_GPU_STACK=panthor`)
   with the Plaid look-and-feel, Dolphin's Network Drive and disc menus,
 - hardware video decode (H.264, HEVC, VP9, AV1) in Chromium, mpv and the first-click-installed browsers (Rockchip
-  MPP with Plaid Pi's AV1, VP9 and film-grain patches, RGA, rockchip-vaapi 4.5.0), and mpv 0.42 rebuilt with the patches
+  MPP with Plaid Pi's AV1 and VP9 patches and the AV1 film-grain fix from rockchip-linux/mpp issue 974, RGA,
+  rockchip-vaapi 4.5.0), and mpv 0.42 rebuilt with the patches
   that draw zero-copy 8- and 10-bit video correctly on the Mali driver, with DVD-Audio and the native PipeWire output,
 - Cinemosk, the picture-settings app, with its mpv script and the DVD/Blu-ray folder player
   (`overlay/pidesktop/usr/local/bin/cinemosk*`, `overlay/pidesktop/etc/mpv/scripts/pidesktop-cinema.lua`),
