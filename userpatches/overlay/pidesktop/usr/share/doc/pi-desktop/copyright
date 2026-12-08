@@ -50,7 +50,7 @@ Comment:
     Complete source in /usr/share/pi-desktop/firefox/. Not part of Firefox; not made or endorsed by Mozilla.
   * The Plaid look: the Dhruva dock (/usr/share/gnome-shell/extensions/dhruva@narkagni), Dhruva 3.1 by NarkAgni,
     GPL-3.0-or-later, https://github.com/narkagni/dhruva commit 95462d4, with one Plaid Pi change (src/core/autohide/EdgeDetection.js, 2026-10-13: the dock's pressure barrier is rebuilt when the monitor geometry changes) (its LICENSE file is installed with it); the Plaid Panel top bar and Killswitch (/usr/local/bin/killswitch), Plaid Pi's, GPL-3.0-or-later; the Plaid
-    icon theme (/usr/share/icons/Plaid), Adwaita's folder icons recoloured, CC BY-SA 3.0 US or LGPL-3.0 as Adwaita
+    icon theme (/usr/share/icons/Plaid), Adwaita's folder icons recoloured, CC BY-SA 3.0 US or LGPL-3.0-only, at your option, as Adwaita
     (see its COPYING). Details: /usr/share/pi-desktop/look/README.
   * Arm Mali user-space driver (libmali): Arm's end-user licence, see /usr/share/doc/libmali-*/copyright.
   * Wireless/Bluetooth firmware: Armbian's armbian-firmware package (vendor licences).

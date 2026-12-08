@@ -9,7 +9,7 @@ T=${1:-$HOME/.local/share/icons/Plaid}; A=/usr/share/icons/Adwaita; mkdir -p "$T
 cat > "$T/index.theme" <<'IDX'
 [Icon Theme]
 Name=Plaid
-Comment=Adwaita with Pi-Desktop Plaid folders: peach body, navy-blue tab (CC BY-SA 3.0 US or LGPL-3.0, see COPYING)
+Comment=Adwaita with Pi-Desktop Plaid folders: peach body, navy-blue tab (CC BY-SA 3.0 US or LGPL-3.0-only, see COPYING)
 Inherits=Adwaita,AdwaitaLegacy,hicolor
 Directories=16x16/places,scalable/places
 

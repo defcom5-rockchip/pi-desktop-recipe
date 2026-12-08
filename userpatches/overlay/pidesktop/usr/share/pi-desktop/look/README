@@ -10,7 +10,7 @@ plaid-panel@pidesktop (the top bar), /usr/share/gnome-shell/extensions/plaid-pan
   Pi-Desktop's own, GPL-3.0-or-later: only a stylesheet (stylesheet.css), which GNOME Shell loads and unloads.
 
 Plaid icon theme, /usr/share/icons/Plaid
-  Adwaita's folder icons recoloured (make-plaid-icons.sh in this folder); CC BY-SA 3.0 US or LGPL-3.0, see its COPYING.
+  Adwaita's folder icons recoloured (make-plaid-icons.sh in this folder); CC BY-SA 3.0 US or LGPL-3.0-only, at your option, see its COPYING.
 
 The Show Apps button uses the Pi-Desktop logo, /usr/share/icons/hicolor/512x512/apps/pi-desktop.png (CC BY-SA 4.0).
 To go back to Ubuntu's dock: in the Extensions app, switch off Dhruva and Plaid Panel and switch on Ubuntu Dock; or in a
