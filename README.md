@@ -65,7 +65,7 @@ at build time, or is a pre-built input attached to a GitHub release of this repo
 | `manifest/apt-sources-7.5-kde.txt` | `apt-cache policy` over the 7.5 release image's own sources, pins and package lists, as built: the archives and pins the image updates from (the earlier releases' lists sit next to it). |
 | `SOURCES.md` | Where every rebuilt or binary component comes from and under which licence. |
 | `ARTWORK.md` | The Plaid Pi artwork and its licence (CC BY-SA 4.0). |
-| `LICENSE`, `LICENSES/` | GPL-3.0 (the recipe) and CC BY-SA 4.0 (the artwork) texts. |
+| `LICENSE`, `LICENSES/` | The licence texts: GPL-3.0 (the recipe), CC BY-SA 4.0 (the artwork), GPL-2.0 (kernel patches and Armbian's files) and LGPL-2.1 (`libpidesktop-ffmali`, the mpv patches). |
 
 `config-example.conf` and `customize-image.sh.armbian-example` are the framework's own templates and are not used.
 

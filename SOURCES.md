@@ -22,7 +22,8 @@ Three kinds of components appear in the image:
 ## Third-party files in this repository
 
 Some files kept in git are other people's work, or are based on it. They keep their own licences; the
-GPL-3.0-or-later and CC BY-SA 4.0 statements above do not cover them. Paths are under `userpatches/`.
+GPL-3.0-or-later and CC BY-SA 4.0 statements above do not cover them. Paths are under `userpatches/`. The GPL-2.0
+and LGPL-2.1 texts are in `LICENSES/`.
 
 | Files | Whose, and from where | Licence |
 | --- | --- | --- |
