@@ -20,7 +20,8 @@ Comment:
   * Plaid Pi's artwork (the Plaid wallpaper, the penguin screensaver clip and still, the tartan
     terminal logo, the pi-desktop logo, the installer icons and the Cinemosk icon): CC BY-SA 4.0.
   * Kernel: Armbian's linux-rockchip branch rk-6.1-rkr7.2 at commit 44bbd021d7808cab93d1f2d64c1f092038257576,
-    merged with upstream stable Linux 6.1.191, with the Plaid Pi patches (GPL-2.0). Complete source:
+    merged with upstream stable Linux 6.1.191, with the 40 patches in the recipe repository (Plaid Pi's, Armbian's and
+    backported upstream fixes; GPL-2.0). Complete source:
     https://github.com/defcom5-rockchip/linux-rockchip tag pi-desktop-7.5, and the patches in the recipe
     repository (userpatches/kernel/).
   * Boot loader: Armbian's build of radxa/u-boot branch next-dev-v2024.10 commit 39cd993e5d6296635438e84f4576b3a9bf76f86e,
@@ -80,6 +81,16 @@ Comment: The complete source (libpidesktop-ffmali.c, build.sh, README) is instal
  libmali-hook (GPL-2.0-or-later) and Arm's proprietary libmali, separate packages under their own licences; it neither
  contains nor modifies them. Only Plaid Pi's Firefox launcher loads it; Firefox itself is unmodified and is not part of
  this image.
+
+Files: /usr/share/plymouth/themes/pi-desktop/*
+Copyright: the Plymouth authors: 2006-2008 Red Hat, Inc., 2007-2008 Ray Strode and the others named in
+ /usr/share/doc/plymouth/copyright
+ 2026 defcom5-rockchip (the Plaid colours and logo in pi-desktop.plymouth)
+License: GPL-2.0-or-later
+ Plymouth's spinner theme ("A theme designed by jimmac") as shipped by Ubuntu 26.04: its animation frames
+ unchanged, and its descriptor, with keys from Plymouth's bgrt theme, edited for the Plaid colours and logo. The
+ logo image in the same folder, bgrt-fallback.png, is Plaid Pi's artwork and is listed in the next paragraph.
+ On Debian-based systems the full text is in /usr/share/common-licenses/GPL-2.
 
 Files: /usr/share/backgrounds/pi-desktop/* /usr/share/pi-desktop/screensaver/* /usr/share/pi-desktop/fastfetch/plaid.ans
  /usr/share/icons/hicolor/*/apps/pi-desktop.* /usr/share/icons/hicolor/scalable/apps/pidesktop-get-*.svg
