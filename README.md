@@ -253,8 +253,8 @@ package is ARM's proprietary driver as packaged by Rockchip and is not built fro
 - The recipe — `customize-image.sh`, the config and hooks, the overlay scripts and units, the kernel patches'
   build glue and the helper scripts in this repository — is **GPL-3.0-or-later** ([LICENSE](LICENSE)).
   Patches to other projects (the kernel, mpv, gnome-control-center, Rhythmbox, the libmali hook) carry the licence of
-  the files they change: GPL-2.0 for the kernel, LGPL-2.1-or-later for mpv. `libpidesktop-ffmali` is
-  LGPL-2.1-or-later (see [SOURCES.md](SOURCES.md)).
+  the files they change (kernel: GPL-2.0-only, GPL-2.0-or-later, or a choice between GPL and MIT, depending on
+  the file; mpv: LGPL-2.1-or-later). `libpidesktop-ffmali` is LGPL-2.1-or-later (see [SOURCES.md](SOURCES.md)).
 - The Plaid Pi artwork (wallpaper, screensaver video, terminal logo, logo and wordmark, installer icons) is
   **CC BY-SA 4.0** ([ARTWORK.md](ARTWORK.md), [LICENSES/CC-BY-SA-4.0.txt](LICENSES/CC-BY-SA-4.0.txt)).
 - Rebuilt and third-party binaries keep their own licences, listed per item in [SOURCES.md](SOURCES.md).

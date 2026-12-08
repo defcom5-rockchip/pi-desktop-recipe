@@ -8,7 +8,8 @@ edition, read from the image file); `manifest/packages-6.0.tsv` is the 6.0 (Oran
 Three kinds of components appear in the image:
 
 1. **This repository** — the recipe, scripts and units: GPL-3.0-or-later (`LICENSE`); artwork CC BY-SA 4.0
-   (`ARTWORK.md`). Plaid Pi's patches to other projects carry the licence of the files they change (kernel: GPL-2.0; mpv:
+   (`ARTWORK.md`). Plaid Pi's patches to other projects carry the licence of the files they change (kernel:
+   GPL-2.0-only, GPL-2.0-or-later, or a choice between GPL and MIT, depending on the file; mpv:
    LGPL-2.1-or-later), `libpidesktop-ffmali` is LGPL-2.1-or-later and Pure Audio is MIT. Other people's files kept
    here are listed under "Third-party files in this repository".
 2. **Pre-built inputs** — the 67 files in `userpatches/INPUTS.sha256`, attached to the `inputs-7.5`
