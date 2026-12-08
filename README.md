@@ -261,7 +261,7 @@ package is ARM's proprietary driver as packaged by Rockchip and is not built fro
 - Some files in git are other people's work under their own licences (the Dhruva dock, the recoloured Adwaita folder
   icons, the Breeze-based Plasma look, upstream and Armbian kernel patches, Armbian's templates): they are listed under
   "Third-party files in this repository" in [SOURCES.md](SOURCES.md).
-- Ubuntu, Armbian, GNOME, Rockchip, Orange Pi, ARM and Mali are trademarks of their owners. The image is an
+- Ubuntu, Armbian, GNOME, KDE, Plasma, Rockchip, Orange Pi, ARM and Mali are trademarks of their owners. The image is an
   independent build and is not endorsed by any of them.
 
 ## About the authors
