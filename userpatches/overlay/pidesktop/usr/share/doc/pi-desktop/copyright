@@ -53,7 +53,7 @@ Comment:
     icon theme (/usr/share/icons/Plaid), Adwaita's folder icons recoloured, CC BY-SA 3.0 US or LGPL-3.0-only, at your option, as Adwaita
     (see its COPYING). Details: /usr/share/pi-desktop/look/README.
   * Arm Mali user-space driver (libmali): Arm's end-user licence, see /usr/share/doc/libmali-*/copyright.
-  * Wireless/Bluetooth firmware: Armbian's armbian-firmware package (vendor licences).
+  * Wireless/Bluetooth firmware: proprietary vendor firmware from Armbian's armbian-firmware package.
  .
  Everything else is unmodified Ubuntu 26.04 (ports.ubuntu.com), Armbian (apt.armbian.com), xtradeb or Ubuntu
  Mozilla Team PPA packages; their sources are in those archives at the versions listed in the release manifest.
