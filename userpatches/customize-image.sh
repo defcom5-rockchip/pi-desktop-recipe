@@ -744,6 +744,12 @@ echo plaidpi > /etc/hostname; sed -i "s/127.0.1.1.*/127.0.1.1\tplaidpi/" /etc/ho
 # network would clash (mDNS, Samba). Ask right after the account is created, suggesting <username>-plaidpi (2026-09-26).
 install -Dm0755 -o root -g root "$OV"/usr/local/sbin/pidesktop-set-hostname /usr/local/sbin/pidesktop-set-hostname
 _fl=/usr/lib/armbian/armbian-firstlogin
+# Armbian's first-login script is GPL-2.0 and this build changes it (here and further down): say so in its header, with
+# the date, as that licence asks of a changed file.
+if [[ -f $_fl ]] && ! grep -q 'Changed for Plaid Pi' "$_fl"; then
+	sed -i '0,/^# warranty of any kind, whether express or implied\.$/s//&\n#\n# Changed for Plaid Pi when the image was built ('"$(date -u +%F)"'): most changed lines are marked "Plaid Pi", "Pi-Desktop" or "pidesktop".\n# All the edits are in customize-image.sh of https:\/\/github.com\/defcom5-rockchip\/pi-desktop-recipe/' "$_fl"
+	grep -q 'Changed for Plaid Pi' "$_fl" && bash -n "$_fl" && log "first login: change notice added to Armbian's script" || warn "first login: change notice NOT added (the script's header changed?)"
+fi
 if [[ -f $_fl ]] && ! grep -q pidesktop-set-hostname "$_fl"; then
 	sed -i '/^\t# ask user to select automated locales or not$/i\
 \t# Pi-Desktop: ask for the computer name (the image ships as "plaidpi"; two on one network would clash)\
@@ -821,6 +827,103 @@ if [[ -f $_fl ]] && grep -q 'cat <<- EOF > /etc/sddm.conf.d/autologin.conf' "$_f
 	bash -n "$_fl" && log "first login: SDDM autologin stays off" || warn "first login: SDDM autologin edit broke armbian-firstlogin"
 elif [[ $PDDE == kde ]]; then
 	warn "first login: SDDM autologin line not found in armbian-firstlogin — check how it enables autologin now"
+fi
+# Root's password at the first login (known issue SYS-6, found 2026-12-07). The framework builds every image with the root
+# password "1234" (its default for ROOTPWD, lib/functions/configuration/main-config.sh), and Armbian's first login asks
+# for a new one but took two empty answers: passwd refuses an empty password, its message was thrown away, and root kept
+# "1234" for good (that works at a console and with su, not over SSH). Now two empty answers mean "no root password":
+# root is locked (usermod -p '*': no password logs in as root, as on stock Ubuntu) at the end of the setup, when the new
+# account exists and is in the sudo group. Root is not locked in the image, and not before the end of the setup, on
+# purpose: the setup switches the console's automatic login off before its first question, so one that is cut short (a
+# refused user name, Ctrl-C, a power cut) needs root's password to get back in. With root locked from the start nobody
+# could log in after that (found by review, 2026-12-08). Replayed in a VM with the 7.5 image's own files: two empty
+# answers, a typed password, Ctrl-C at the user name, a power cut after the account was made, and passwords that
+# passwd refuses.
+# More of the same family: a user name that is a system account ("root") was taken for a half-made user and was given
+# the new password, or none; a name that is only a group ("users") failed after every question; passwd's result was
+# thrown away for the account too, so a password it refuses (bash's echo prints nothing for "-n") left an account
+# nobody can log in to: it is asked again now, and root is locked only if the new account can log in and is in the
+# sudo group. An account made without a password (Armbian allows it) is told what that means.
+if [[ -f $_fl ]] && ! grep -q pidesktop-root-lock "$_fl"; then
+	python3 - "$_fl" <<'PY' || warn "first login: the root-password edits were not made (armbian-firstlogin changed?)"
+import sys
+p = sys.argv[1]; s = open(p).read()
+def one(old, new, count=1):
+    global s
+    n = s.count(old)
+    if n != count: sys.exit(f"anchor found {n} times, want {count}: {old[:70]!r}")
+    s = s.replace(old, new)
+# 1. two empty answers to the root question: set nothing, remember it
+one('\t\tif [[ "$first_input" == "$second_input" ]]; then\n\t\t\t# minimal might not have this\n',
+    '\t\tif [[ -z "$first_input$second_input" ]]; then\n'
+    '\t\t\t# Plaid Pi (pidesktop-root-lock): two empty answers = no root password wanted. Armbian went on to passwd, which\n'
+    '\t\t\t# refuses an empty password (message thrown away), and root kept the build\'s "1234". Locked at the end instead.\n'
+    '\t\t\tPIDESKTOP_ROOT_LOCK=1\n'
+    '\t\t\techo -e "\\nNo root password chosen. When this setup is finished, root is locked (nobody can log in as root) and your own account does administrator work with sudo. Until then root keeps the password it has now (1234 on a new image)."\n'
+    '\t\t\tbreak\n'
+    '\t\telif [[ "$first_input" == "$second_input" ]]; then\n\t\t\t# minimal might not have this\n')
+# 2. a user name that is a system account
+one('\t\t[ -z "$RealUserName" ] && return\n',
+    '\t\t[ -z "$RealUserName" ] && return\n'
+    '\t\t# Plaid Pi (pidesktop-system-name): "root", "daemon", "nobody" and the like exist already. The branch below took\n'
+    '\t\t# such a name (an account without /home/<name>) for a half-made user and gave it the new password, or none.\n'
+    '\t\t# A name that is only a group ("users", "sudo") made useradd fail after every question had been asked.\n'
+    '\t\tif { pd_uid=$(id -u "$RealUserName" 2>/dev/null) && { [ "$pd_uid" -lt 1000 ] || [ "$pd_uid" -gt 60000 ]; }; } || { ! id "$RealUserName" > /dev/null 2>&1 && getent group "$RealUserName" > /dev/null 2>&1; }; then\n'
+    '\t\t\techo -e "\\n\\x1B[91mError\\x1B[0m: $RealUserName is a name the system uses, choose another name"\n'
+    '\t\t\tRealUserName=""\n'
+    '\t\t\t[ -n "$PRESET_USER_NAME" ] && return 1\n'
+    '\t\t\tcontinue\n'
+    '\t\tfi\n')
+# 3. an account without a password: Armbian allows it; say what it means
+one('\t\t\telse\n\t\t\t\tpasswd -d "$RealUserName" > /dev/null 2>&1\n\t\t\tfi\n',
+    '\t\t\telse\n\t\t\t\tpasswd -d "$RealUserName" > /dev/null 2>&1\n'
+    '\t\t\t\t# Plaid Pi (pidesktop-empty-password): Armbian allows an account without a password; say what that means\n'
+    '\t\t\t\techo -e "\\n\\e[0;31mWarning:\\x1B[0m $RealUserName has no password. Anyone at this computer, and any program running on it, can use this account and sudo without one. To set one later: open a terminal and type passwd"\n'
+    '\t\t\tfi\n')
+# 4. the end of the setup: lock root if no root password was wanted
+one('\t# force a full firstlogin rerun.\n\tFIRSTLOGIN_SUCCESS=1\n',
+    '\t# force a full firstlogin rerun.\n'
+    '\t# Plaid Pi (pidesktop-root-lock): both root answers were empty. Everything that must work is set up and the new\n'
+    '\t# account can use sudo, so root (still on the build\'s "1234") is locked now: no password logs in as root.\n'
+    '\tif [[ -n "${PIDESKTOP_ROOT_LOCK:-}" ]]; then\n'
+    '\t\tpd_acct=$(passwd -S "${RealUserName:-}" 2>/dev/null | cut -d" " -f2)\n'
+    '\t\tif [[ "$pd_acct" == P || "$pd_acct" == NP ]] && id -nG "${RealUserName:-}" 2>/dev/null | tr " " "\\n" | grep -qx sudo && usermod -p \'*\' root; then\n'
+    '\t\t\techo -e "\\nRoot is now locked: nobody can log in as root. For administrator work, put sudo in front of a command and give your own password."\n'
+    '\t\telse\n'
+    '\t\t\techo -e "\\n\\e[0;31mWarning:\\x1B[0m root was NOT locked and keeps the password it has (1234 on a new image). Log in as root and set your own: passwd"\n'
+    '\t\tfi\n'
+    '\tfi\n'
+    '\tFIRSTLOGIN_SUCCESS=1\n')
+# 5. Ctrl-C at the account step: no account, and root is the only login left
+one('\techo -e "\\nDisabling user account creation procedure\\n"\n',
+    '\techo -e "\\nDisabling user account creation procedure\\n"\n'
+    '\t# Plaid Pi (pidesktop-root-lock): no account, and no root password was chosen: root is the only login left\n'
+    '\t[[ -n "${PIDESKTOP_ROOT_LOCK:-}" ]] && echo -e "\\e[0;31mWarning:\\x1B[0m no root password was chosen, so root keeps the password it has (1234 on a new image). Set your own now: passwd\\n"\n')
+# 6. root: passwd refused what was typed (its message is thrown away): treat it as "no root password", never leave 1234 in silence
+one('\t\t\t) | passwd root > /dev/null 2>&1\n\t\t\tbreak\n',
+    '\t\t\t) | passwd root > /dev/null 2>&1 || {\n'
+    '\t\t\t\t# Plaid Pi (pidesktop-passwd-result): passwd did not take it; go the "no root password" way\n'
+    '\t\t\t\tPIDESKTOP_ROOT_LOCK=1\n'
+    '\t\t\t\techo -e "\\n\\e[0;31mWarning:\\x1B[0m that root password was not accepted. Root is locked when this setup is finished instead; until then it keeps the password it has now (1234 on a new image)."\n'
+    '\t\t\t}\n'
+    '\t\t\tbreak\n')
+# 7. the account: same
+one('\t\t\t\t) | passwd "$RealUserName" > /dev/null 2>&1\n',
+    '\t\t\t\t) | passwd "$RealUserName" > /dev/null 2>&1 || {\n'
+    '\t\t\t\t\t# Plaid Pi (pidesktop-passwd-result): passwd did not take it; ask again instead of leaving an account nobody can log in to\n'
+    '\t\t\t\t\techo -e "\\n\\x1B[91mError\\x1B[0m: that password was not accepted, choose another"\n'
+    '\t\t\t\t\t[ -n "$PRESET_USER_PASSWORD" ] && return 1\n'
+    '\t\t\t\t\tcontinue\n'
+    '\t\t\t\t}\n')
+open(p + ".new", "w").write(s)
+PY
+	[[ -f $_fl.new ]] && bash -n "$_fl.new" && cat "$_fl.new" > "$_fl"
+	rm -f "$_fl.new"
+fi
+if [[ $(grep -c pidesktop-root-lock "$_fl" 2>/dev/null) -eq 3 ]] && grep -q pidesktop-system-name "$_fl" && grep -q pidesktop-empty-password "$_fl" && [[ $(grep -c pidesktop-passwd-result "$_fl") -eq 2 ]] && bash -n "$_fl"; then
+	log "first login: two empty root answers lock root when the setup is finished; names the system uses are refused; a password passwd refuses is asked again; an account without a password is told so"
+else
+	warn "CRITICAL: first login: the root-password edits are NOT in place (root would keep the build's 1234) — refusing to finish this image"; exit 1
 fi
 printf '%s %s (Linux \\r) — \\l\n\n' "$PDNAME" "$PDV" > /etc/issue
 apt-get purge -y -qq armbian-zsh armbian-config armbian-plymouth-theme 2>/dev/null || true   # keep armbian-bsp-cli-* (boot scripts, firstlogin) + armbian-firmware

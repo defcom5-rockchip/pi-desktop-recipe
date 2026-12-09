@@ -54,6 +54,10 @@ Comment:
     (see its COPYING). Details: /usr/share/pi-desktop/look/README.
   * Arm Mali user-space driver (libmali): Arm's end-user licence, see /usr/share/doc/libmali-*/copyright.
   * Wireless/Bluetooth firmware: proprietary vendor firmware from Armbian's armbian-firmware package.
+  * Armbian's first-login script (/usr/lib/armbian/armbian-firstlogin, from the armbian-bsp-cli package; GPL-2.0)
+    is edited when the image is built: the computer-name question, Plaid Pi's time-zone menu, no automatic desktop
+    login, the Wi-Fi radio rule, Pure Audio for the new account and, from 8.0, root's password. The edits are in
+    customize-image.sh in the recipe repository.
  .
  Everything else is unmodified Ubuntu 26.04 (ports.ubuntu.com), Armbian (apt.armbian.com), xtradeb or Ubuntu
  Mozilla Team PPA packages; their sources are in those archives at the versions listed in the release manifest.
