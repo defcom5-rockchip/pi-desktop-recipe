@@ -243,6 +243,11 @@ elif [[ "$GPU" == "panthor" ]]; then
 		if grep -q '^overlays=' "$f"; then sed -i '/^overlays=/ {/panthor-gpu/! s/$/ panthor-gpu/}' "$f"; else echo 'overlays=panthor-gpu' >> "$f"; fi
 		log "$f: $(grep ^overlays= "$f")"
 	done
+	# vgem at every boot (8.0): rockchip-vaapi 5.0.0 puts a vgem write fence on the AV1 buffers Chrome/Chromium import, so the
+	# browser composites only finished pictures (KI-16); it has to be loaded before the browser starts. Panthor edition only:
+	# the fence was measured on Mesa Panthor, not on Arm's Mali driver. The module is in the kernel package (CONFIG_DRM_VGEM=m).
+	mkdir -p /etc/modules-load.d && printf 'vgem\n' > /etc/modules-load.d/vgem.conf && chmod 0644 /etc/modules-load.d/vgem.conf
+	ls /lib/modules/*/kernel/drivers/gpu/drm/vgem/vgem.ko* >/dev/null 2>&1 && log "panthor: vgem module present, loaded at boot (modules-load.d/vgem.conf)" || warn "panthor: no vgem.ko in the kernel (CONFIG_DRM_VGEM) — the AV1 write fence will be off"
 else
 	log "GPU stack = $GPU (stock Mesa left alone; expect llvmpipe on the vendor kernel — control build)"
 fi
