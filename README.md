@@ -20,10 +20,11 @@ Linux 6.1.191 (kernel version string `6.1.191-vendor-rk35xx`) — plus the Plaid
 - KDE edition (the 8.0 Orange Pi 5 Plus image): KDE Plasma 6.6 on Mesa's open Panthor driver (`PIDESKTOP_GPU_STACK=panthor`)
   with the Plaid look-and-feel, Dolphin's Network Drive and disc menus, and the kernel's `vgem` module loaded at boot
   for the video driver's AV1 write fence (8.0),
-- hardware video decode (H.264, HEVC, VP9, AV1) in Chromium, mpv and the first-click-installed browsers (Rockchip
-  MPP with Plaid Pi's AV1 and VP9 patches, the AV1 film-grain fix from rockchip-linux/mpp issue 974 and three upstream
-  AV1 fixes, RGA, rockchip-vaapi 5.0.0), and mpv 0.42 rebuilt with the patches
-  that draw zero-copy 8- and 10-bit video correctly on the Mali driver, with DVD-Audio and the native PipeWire output,
+- hardware video decode (H.264, HEVC, VP9, AV1) in Chromium, mpv and the first-click-installed browsers (Rockchip MPP
+  with Plaid Pi's AV1 and VP9 patches, the AV1 film-grain fix from rockchip-linux/mpp issue 974 and three AV1 fixes by
+  other authors (two upstream commits, one open upstream pull request), RGA, rockchip-vaapi 5.0.0), and mpv 0.42
+  rebuilt with the patches that draw zero-copy 8- and 10-bit video correctly on the Mali driver, with DVD-Audio and
+  the native PipeWire output,
 - Cinemosk, the picture-settings app, with its mpv script and the DVD/Blu-ray folder player
   (`overlay/pidesktop/usr/local/bin/cinemosk*`, `overlay/pidesktop/etc/mpv/scripts/pidesktop-cinema.lua`),
 - Pure Audio (since 7.0, `overlay/pidesktop/pure-audio/`, MIT): the headless music mode for a USB DAC, run from a phone,
@@ -32,8 +33,9 @@ Linux 6.1.191 (kernel version string `6.1.191-vendor-rk35xx`) — plus the Plaid
   and GStreamer 1.28.9 (its FLAC seek fix included),
 - GNOME edition: a screensaver service in place of screen blanking, with a patched GNOME Settings Power panel,
 - Pro Updates 1.5.0, the update window,
-- edits to Armbian's first-login script: the computer name, a short time-zone menu, no automatic desktop login,
-  Pure Audio for the new account and, from 8.0, root locked when both root-password answers are empty,
+- edits to Armbian's first-login script: the computer name, a short time-zone menu, no automatic desktop login, the
+  Wi-Fi radio rule, Pure Audio for the new account and, from 8.0, root locked when both root-password prompts are left
+  empty, and the user-name and account-password checks,
 - the Plaid look (wallpaper, terminal palette, fastfetch logo, login-screen wordmark), first-click installers for
   large apps, Bluetooth boot-race fixes, persistent journal, and a few dozen smaller things, all documented inline
   in `userpatches/customize-image.sh`.
