@@ -17,9 +17,9 @@ Linux 6.1.191 (kernel version string `6.1.191-vendor-rk35xx`) — plus the Plaid
 - GNOME edition: the ARM Mali G610 userspace driver (libmali, wayland-gbm) with a small `EGL_EXT_device_query` shim in the
   libmali hook, and `libpidesktop-ffmali`, a library the Firefox launcher loads so the unmodified Firefox, once the
   user installs it, runs on the GPU and decodes 8- and 10-bit video on the VPU,
-- KDE edition (the 8.0 Orange Pi 5 Plus image): KDE Plasma 6.6 on Mesa's open Panthor driver (`PIDESKTOP_GPU_STACK=panthor`)
-  with the Plaid look-and-feel, Dolphin's Network Drive and disc menus, and the kernel's `vgem` module loaded at boot
-  for the video driver's AV1 write fence (8.0),
+- KDE edition (the 8.0 Orange Pi 5 Plus image): KDE Plasma 6.6 on Mesa's open Panfrost driver on the kernel's Panthor
+  driver (`PIDESKTOP_GPU_STACK=panthor`) with the Plaid look-and-feel, Dolphin's Network Drive and disc menus, and the
+  kernel's `vgem` module loaded at boot for the video driver's AV1 write fence (8.0),
 - hardware video decode (H.264, HEVC, VP9, AV1) in Chromium, mpv and the first-click-installed browsers (Rockchip MPP
   with Plaid Pi's AV1 and VP9 patches, the AV1 film-grain fix from rockchip-linux/mpp issue 974 and three AV1 fixes by
   other authors (two upstream commits, one open upstream pull request), RGA, rockchip-vaapi 5.0.0), and mpv 0.42
