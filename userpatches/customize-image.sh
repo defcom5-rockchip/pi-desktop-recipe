@@ -1,11 +1,11 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 defcom5-rockchip (Pi-Desktop). See LICENSE in the recipe repository.
-# Plaid Pi 7.5 layer — runs as root inside the arm64 rootfs chroot at the end of Armbian's customize step.
+# Plaid Pi 8.0 layer — runs as root inside the arm64 rootfs chroot at the end of Armbian's customize step.
 # Args: RELEASE LINUXFAMILY BOARD BUILD_DESKTOP. Overlay (userpatches/overlay) is bind-mounted read-only at /tmp/overlay.
 RELEASE=$1; LINUXFAMILY=$2; BOARD=$3; BUILD_DESKTOP=$4
 OV=/tmp/overlay/pidesktop
-PDV="${PIDESKTOP_VERSION:-$(cat /etc/pi-desktop-release 2>/dev/null)}"; PDV="${PDV:-7.5}"   # set by the config hook pre_customize_image__pidesktop_version
+PDV="${PIDESKTOP_VERSION:-$(cat /etc/pi-desktop-release 2>/dev/null)}"; PDV="${PDV:-8.0}"   # set by the config hook pre_customize_image__pidesktop_version
 # The product name the image shows: "Plaid Pi" and, for the Orange Pi 5 Plus edition, "Plaid Pi Plus" (6.5). /etc/pi-desktop-name
 # carries it for the os-release keeper, which re-applies the name after every package run.
 PDNAME="Plaid Pi"; [[ ${BOARD:-} == orangepi5-plus ]] && PDNAME="Plaid Pi Plus"
@@ -271,7 +271,7 @@ cat > /etc/X11/xorg.conf.d/10-rockchip-kms.conf <<-'X'
 	EndSection
 X
 
-# ---------------------------------------------------------------- decode: patched MPP (+ matching -dev), rockchip-vaapi 4.5.0, Pi-Desktop's mpv + our conf
+# ---------------------------------------------------------------- decode: patched MPP (+ matching -dev), rockchip-vaapi 5.0.0, Pi-Desktop's mpv + our conf
 apt-get install -y -qq --no-install-recommends libva2 libva-drm2 libva-wayland2 libva-x11-2 vainfo libdrm2 mpv ffmpeg v4l-utils >/dev/null || warn "media base install had errors"
 if ls "$OV"/debs/media/*.deb >/dev/null 2>&1; then
 	# The decode stack (MPP, librga, rockchip-vaapi) in one transaction; Pi-Desktop's mpv in its own, so a problem with
