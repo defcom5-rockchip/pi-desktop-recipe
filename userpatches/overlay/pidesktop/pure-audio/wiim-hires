@@ -30,7 +30,7 @@ Options:
 SMB libraries work via the gvfs FUSE path (mount the share in Files first)
 or any mounted directory (the image's Network Drive mounts under /mnt).
 """
-import argparse, glob, hashlib, html, ipaddress, json, os, re, shutil, signal, socket, ssl
+import argparse, glob, hashlib, html, ipaddress, json, os, random, re, shutil, signal, socket, ssl
 import subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
 
 def clean_setting(v):
@@ -158,6 +158,24 @@ def default_root():
     return shares[0] if shares else os.path.expanduser("~/Music")
 
 CACHE_DIR = os.path.expanduser("~/.cache/wiim-hires")
+# Saved playlists: the user's own data, so not the cache (it may be cleared), not the music share
+# (read-only), not RAM. In Pure Audio the service runs as the desktop user, so it is the same
+# folder in both. Written only when a playlist is saved, renamed or deleted.
+_XDG_DATA = os.environ.get("XDG_DATA_HOME", "")
+PL_DIR = os.path.join(_XDG_DATA if os.path.isabs(_XDG_DATA) else os.path.expanduser("~/.local/share"),
+                      "wiim-hires", "playlists")
+PL_EXTS = (".m3u8", ".m3u")
+PL_MAX_BYTES = 4 << 20                 # a playlist file larger than this is not read
+PL_MAX_FILES = 1000                     # saved playlists at most (the page lists this many)
+
+def file_mode():
+    """The mode a new file gets here (0666 less the umask): mkstemp makes 0600. The umask is read
+    from /proc, as os.umask() can only be read by setting it, for every thread at once."""
+    try:
+        um = int(re.search(r"(?m)^Umask:\s*([0-7]+)", open("/proc/self/status").read()).group(1), 8)
+    except (OSError, AttributeError, ValueError):
+        um = 0o022
+    return 0o666 & ~um
 
 def jload(path, default):
     try:
@@ -204,7 +222,7 @@ class Upnp:
         except OSError:
             pass
 
-    def av(self, action, args=""):
+    def av(self, action, args="", timeout=5):
         st = "urn:schemas-upnp-org:service:AVTransport:1"
         body = ('<?xml version="1.0"?>'
                 '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
@@ -214,7 +232,7 @@ class Upnp:
         req = urllib.request.Request(f"http://{self.host}:{self.port}{self.ctl}",
                                      body.encode(), {"Content-Type": 'text/xml; charset="utf-8"',
                                                      "SOAPAction": f'"{st}#{action}"'})
-        with urllib.request.urlopen(req, timeout=5) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             return r.read().decode()
 
     @staticmethod
@@ -238,6 +256,11 @@ class Upnp:
         x = self.av("GetPositionInfo")
         return {"uri": self._tag(x, "TrackURI"), "rel": hms_to_s(self._tag(x, "RelTime")),
                 "dur": hms_to_s(self._tag(x, "TrackDuration"))}
+
+    def where(self, timeout):
+        """The track and position, or OSError after timeout seconds (a quick look)."""
+        x = self.av("GetPositionInfo", timeout=timeout)
+        return {"uri": self._tag(x, "TrackURI"), "rel": hms_to_s(self._tag(x, "RelTime"))}
 
     def state(self):
         return self._tag(self.av("GetTransportInfo"), "CurrentTransportState")
@@ -276,7 +299,7 @@ def read_tags(path):
         import mutagen
         f = mutagen.File(path, easy=True)
         if f is not None:
-            for k in ("title", "artist", "album", "albumartist", "tracknumber"):
+            for k in ("title", "artist", "album", "albumartist", "tracknumber", "discnumber"):
                 v = f.get(k)
                 if v:
                     tags[k] = str(v[0])
@@ -308,7 +331,7 @@ def probe_tags(path):
     tg = {k.lower(): v for k, v in {**(s.get("tags") or {}), **(fmt.get("tags") or {})}.items()}
     out = {}
     for k, src in (("title", "title"), ("artist", "artist"), ("album", "album"),
-                   ("albumartist", "album_artist"), ("tracknumber", "track")):
+                   ("albumartist", "album_artist"), ("tracknumber", "track"), ("discnumber", "disc")):
         if tg.get(src):
             out[k] = str(tg[src])
     try:
@@ -665,13 +688,17 @@ class MpvOut:
                 pre += ["chrt", "-f", rt]
         return pre
 
-    def cmd(self, *args):
-        with self.lock:
+    def cmd(self, *args, timeout=None):
+        """One IPC command. timeout: give up after that many seconds, also when another command
+        holds the socket (default: wait for the lock, 3 s for mpv's answer)."""
+        if not self.lock.acquire(timeout=timeout if timeout else -1):
+            raise MpvError(f"mpv {args[0]}: busy")
+        try:
             self._ensure()
             self.rid += 1
             rid = self.rid
             s = socket.socket(socket.AF_UNIX)
-            s.settimeout(3)
+            s.settimeout(timeout or 3)
             try:
                 s.connect(self.sock)
                 s.sendall(json.dumps({"command": list(args), "request_id": rid}).encode() + b"\n")
@@ -693,12 +720,19 @@ class MpvOut:
                             return msg.get("data")
             finally:
                 s.close()
+        finally:
+            self.lock.release()
 
     def get(self, prop):
         try:
             return self.cmd("get_property", prop)
         except MpvError:
             return None
+
+    def where(self, timeout):
+        """The file playing and the position, or OSError after timeout seconds (a quick look)."""
+        return {"uri": self.cmd("get_property", "path", timeout=timeout) or "",
+                "rel": int(self.cmd("get_property", "time-pos", timeout=timeout) or 0)}
 
     def _events(self):
         """Listen for mpv's end-file events on a connection of our own: the reason
@@ -747,16 +781,16 @@ class MpvOut:
         return e
 
     def arm_next(self, uri):
-        """Make the playlist [current, uri] in one step: drop everything after the current
-        entry, then append. Two racing callers can no longer leave [current, next, next]."""
+        """Make the playlist [current, uri] in one step: drop everything but the current entry,
+        then append. Two racing callers can no longer leave [current, next, next].
+        playlist-clear keeps whatever entry is playing when mpv runs it: removing entries by the
+        index read a moment before took out the track mpv had just moved on to, if it moved in
+        between (seconds of silence)."""
         with self.txn:
-            pos = self.get("playlist-pos")
-            cnt = self.get("playlist-count") or 0
-            pos = pos if isinstance(pos, int) and pos >= 0 else 0
-            for k in range(cnt - 1, pos, -1):       # anything queued after the current track
-                self.cmd("playlist-remove", k)
-            for k in range(pos - 1, -1, -1):        # tracks already played (mpv keeps them)
-                self.cmd("playlist-remove", k)
+            if (uri and self.get("playlist-pos") == 0 and self.get("playlist-count") == 2
+                    and self.get("playlist/1/filename") == uri):
+                return                              # armed already: re-adding it would restart mpv's prefetch
+            self.cmd("playlist-clear")
             if uri:
                 self.cmd("loadfile", uri, "append")
 
@@ -1013,14 +1047,146 @@ def run_web(root):
             ST["s"] = Stager(STAGE, STAGE_MB << 20 if STAGE_MB else default_stage_budget())
         return ST["s"]
     STAGE_AHEAD = 4                     # current + next 3 tracks in RAM (within the budget)
+    MAXQ = 10000                        # tracks in the queue at most: the page is sent the list,
+                                        # and the queue file is written on every track change
     NEXT = {"gen": 0}                   # bumps on every queue move; stale next-arming threads drop out
-    LOCAL = {"warn": "", "retries": 0}
-    PICK = {"gen": -1, "i": -1}         # the pick that is waiting for its RAM copy (see pending())
+    LOCAL = {"warn": "", "retries": 0, "skips": 0}
+    PICK = {"gen": -1, "i": -1, "tok": None}   # the pick that is waiting for its RAM copy (see pending())
+    # The play order. The list stays as it is built; shuffle plays it in an order worked out in
+    # advance, never a random pick when a track ends: the RAM copies and the gapless next track
+    # must know what comes next. order: entry ids (shuffle "tracks") or album keys ("albums").
+    PLAY = {"shuffle": "off", "repeat": "off", "order": []}
+    QMETA = {"rev": 0, "nextid": 1,     # rev: bumps on every change to the list or its play order
+             "edits": 0,                # bumps on every edit (an undo is good until the next one)
+             "file": None,              # the saved playlist this list is (Save writes there)
+             "label": None,             # the list's name on the page (a saved or library playlist)
+             "dirty": False}            # changed since it was loaded or saved
+    META_KEYS = ("file", "label", "dirty")
+    UNDO = {}                           # one level: the list before the last destructive edit
+    SEQ = {"rev": None, "seq": [], "pos": {}}
 
     def pending():
         """Queue index of a pick still being copied to RAM while the old track plays on, else -1.
         Call with QLOCK held."""
         return PICK["i"] if QIDX < 0 and PICK["gen"] == NEXT["gen"] else -1
+
+    def give_ids(entries):
+        """Ids for new queue entries (call with QLOCK held). The play order and the page name a
+        track by its id, so the same file listed twice is still two tracks."""
+        for t in entries:
+            t["id"] = QMETA["nextid"]
+            QMETA["nextid"] += 1
+
+    def num(v):
+        m = re.match(r"\s*(\d+)", str(v or ""))
+        return int(m.group(1)) if m else 0
+
+    def album_key(t):
+        """The album a queue entry belongs to: its folder ("Side 1" / "Disc 2" folders count as their
+        parent, as in the library)."""
+        d = os.path.dirname(t["path"])
+        up = os.path.dirname(d)
+        return up if up and SIDE_RE.fullmatch(os.path.basename(d)) else d
+
+    def play_seq():
+        """Queue indices in the order they play (call with QLOCK held; cached per revision)."""
+        if SEQ["rev"] == QMETA["rev"]:
+            return SEQ["seq"]
+        n, mode = len(QUEUE), PLAY["shuffle"]
+        if mode == "tracks":
+            at = {t["id"]: k for k, t in enumerate(QUEUE)}
+            seq = [at[x] for x in PLAY["order"] if x in at]
+            if len(seq) != n:                   # never happens after fix_order(); play them all anyway
+                seen = set(seq)
+                seq = [k for k in dict.fromkeys(seq)] + [k for k in range(n) if k not in seen]
+        elif mode == "albums":
+            groups = {}
+            for k, t in enumerate(QUEUE):
+                groups.setdefault(album_key(t), []).append(k)
+            keys = [a for a in dict.fromkeys(PLAY["order"]) if a in groups]
+            inkeys = set(keys)
+            keys += [a for a in groups if a not in inkeys]
+            seq = []
+            for a in keys:                      # each album in its own order: folder, disc, track;
+                copy, seen = {}, {}             # a file listed twice plays in a second pass through
+                for k in groups[a]:             # the album, not twice in a row
+                    p = QUEUE[k]["path"]
+                    copy[k] = seen[p] = seen.get(p, -1) + 1
+                seq += sorted(groups[a], key=lambda k: (
+                    copy[k], os.path.dirname(QUEUE[k]["path"]).lower(), QUEUE[k].get("disc") or 0,
+                    QUEUE[k].get("track") or 0, QUEUE[k]["path"].lower(), k))
+        else:
+            seq = list(range(n))
+        SEQ.update(rev=QMETA["rev"], seq=seq, pos={k: p for p, k in enumerate(seq)})
+        return seq
+
+    def order_next(i, wrap):
+        """The queue index after i in the play order, or -1 (call with QLOCK held)."""
+        seq = play_seq()
+        p = SEQ["pos"].get(i)
+        if p is None:
+            return -1
+        return seq[p + 1] if p + 1 < len(seq) else (seq[0] if wrap else -1)
+
+    def order_prev(i, wrap):
+        seq = play_seq()
+        p = SEQ["pos"].get(i)
+        if p is None:
+            return -1
+        return seq[p - 1] if p > 0 else (seq[-1] if wrap else -1)
+
+    def next_index(i):
+        """What plays when queue entry i ends: the play order, Repeat all, Repeat one; -1 = nothing
+        (call with QLOCK held)."""
+        if not 0 <= i < len(QUEUE):
+            return -1
+        if PLAY["repeat"] == "one":
+            return i
+        return order_next(i, PLAY["repeat"] == "all")
+
+    def first_index():
+        seq = play_seq()
+        return seq[0] if seq else -1
+
+    def new_order(first=None):
+        """A fresh shuffle for the current mode (call with QLOCK held): the entry first (with shuffle
+        albums, its album) comes first, everything else in a random order."""
+        mode = PLAY["shuffle"]
+        if mode == "tracks":
+            rest = [t["id"] for t in QUEUE if first is None or t["id"] != first["id"]]
+            random.shuffle(rest)
+            PLAY["order"] = ([first["id"]] if first is not None else []) + rest
+        elif mode == "albums":
+            fk = album_key(first) if first is not None else None
+            rest = [a for a in dict.fromkeys(album_key(t) for t in QUEUE) if a != fk]
+            random.shuffle(rest)
+            PLAY["order"] = ([fk] if fk is not None else []) + rest
+        else:
+            PLAY["order"] = []
+        QMETA["rev"] += 1
+
+    def fix_order(anchor_t):
+        """After the list changed (call with QLOCK held): drop what left it from the shuffle order, and
+        put what is new at random places among what has not played yet (after anchor_t, the track
+        playing)."""
+        mode = PLAY["shuffle"]
+        if mode == "off":
+            PLAY["order"] = []
+            return
+        have = ([t["id"] for t in QUEUE] if mode == "tracks"
+                else list(dict.fromkeys(album_key(t) for t in QUEUE)))
+        hs = set(have)
+        order = [x for x in dict.fromkeys(PLAY["order"]) if x in hs]
+        inorder = set(order)
+        new = [x for x in have if x not in inorder]
+        if new:
+            a = None
+            if anchor_t is not None:
+                a = anchor_t["id"] if mode == "tracks" else album_key(anchor_t)
+            lo = order.index(a) + 1 if a in inorder else 0
+            for x in new:
+                order.insert(random.randint(lo, len(order)), x)
+        PLAY["order"] = order
 
     def R():
         """The active renderer: Upnp (WiiM) or MpvOut (local DAC); same method surface."""
@@ -1077,34 +1243,58 @@ def run_web(root):
         u = file_url(rel)
         return u + "f" if rel.lower().endswith(".aif") else u
 
-    def build_queue(rels):
-        global QIDX
+    def make_entries(rels):
+        """Queue entries for the playable files among rels (paths in the library), tags read with no
+        lock held (a NAS can be slow). Entries get their ids when they join the queue."""
         q = []
         for rel in rels:
-            p = safe_path(rel)
+            p = safe_path(rel) if isinstance(rel, str) else None
             if (not p or not os.path.isfile(p)
                     or os.path.splitext(p)[1].lower() not in AUDIO_EXTS):
                 continue                        # audio only: mpv would follow a playlist anywhere
             t = read_tags(p)
             name = os.path.splitext(os.path.basename(p))[0]
+            # one spelling per file, the one the folder view uses ("/A/./b.flac" sent by hand
+            # was kept as sent, saved so, and then not found when the playlist was loaded)
+            rel = os.path.relpath(p, ROOT_REAL)
             q.append({"path": rel, "title": t.get("title", name),
                       "artist": t.get("artist", ""), "album": t.get("album", ""),
+                      "albumartist": t.get("albumartist", ""),
+                      "track": num(t.get("tracknumber")) or num(name), "disc": num(t.get("discnumber")),
                       "duration": t.get("duration", 0),
                       "rate": t.get("rate"), "bits": t.get("bits"),
                       "float": bool(t.get("float"))})
+        return q
+
+    def build_queue(rels, first=0):
+        """Replace the queue with rels; first: the index that will play first (it leads a shuffle).
+        Returns (entries, undo token): a list the user built or loaded can be had back."""
+        global QIDX
+        q = make_entries(rels[:MAXQ])
         if not q:
-            return q                            # nothing playable: the current queue stays
+            return q, None                      # nothing playable: the current queue stays
         # The new pick (play_index) may wait for its RAM copy while the old track plays on. Until it
         # starts, nothing in the new queue is current: QIDX = -1, so the watcher leaves the old track
         # alone. With the old index kept, it found the old track missing from the new queue, took it
         # for "another source took the device" and ended the queue, which cancelled the new pick: the
         # old track played on untitled and the album never started (192 kHz album, 2026-11-28).
+        token = None
         with QLOCK:
+            give_ids(q)
+            if QUEUE and (QMETA["file"] or QMETA["dirty"]):
+                token = os.urandom(6).hex()
+                UNDO.clear()
+                UNDO.update(queue=list(QUEUE), play=dict(PLAY, order=list(PLAY["order"])),
+                            meta={k: QMETA[k] for k in META_KEYS}, label="replace the list",
+                            token=token, edits=QMETA["edits"] + 1)
             QUEUE[:] = q
+            QMETA["edits"] += 1
+            QMETA.update(file=None, label=None, dirty=False)
             QIDX = -1
             NEXT["gen"] += 1                    # an older set_next must not arm from the new queue
+            new_order(q[min(max(first, 0), len(q) - 1)])
         qsave()
-        return q
+        return q, token
 
     def track_didl(t):
         return didl(t, upnp_url(t["path"]),
@@ -1131,21 +1321,44 @@ def run_web(root):
         if not st:
             return
         with QLOCK:
-            srcs = [safe_path(t["path"]) for t in QUEUE[max(i, 0):max(i, 0) + STAGE_AHEAD]]
+            # entry i and the ones after it in the play order (Repeat one: the ones Next would go to)
+            ks, k, wrap = [], max(i, 0), PLAY["repeat"] != "off"
+            while 0 <= k < len(QUEUE) and k not in ks and len(ks) < STAGE_AHEAD:
+                ks.append(k)
+                k = order_next(k, wrap)
+            srcs = list(dict.fromkeys(safe_path(QUEUE[k]["path"]) for k in ks))
         st.set_want(srcs)
 
     TRANSPORT = threading.RLock()       # one queue decision at a time: play_index, arming the
                                         # next track, the watcher's advance/resume, stop, output
     W = {"last_rel": 0, "stopped": 0,   # watcher state that play_index resets
          "gen": 0}                      # the queue generation the watcher's current tick looked at
+    ARMED = {"cur": None, "uri": None,  # what the renderer was last given as its next track,
+             "was": None}               # and the one before (an edit may have just replaced it)
 
-    def set_next(i, gen):
-        """Hand the renderer the following track so it prefetches / advances gaplessly.
+    def note_armed(cur_id, uri):
+        if ARMED["uri"]:
+            ARMED["was"] = ARMED["uri"]
+        ARMED.update(cur=cur_id, uri=uri)
+
+    def set_next(cur, gen):
+        """Hand the renderer the track that plays after queue entry cur (the play order, Repeat) so
+        it prefetches / advances gaplessly.
         gen: the queue generation this call belongs to; a newer play/stop/advance wins."""
         with QLOCK:
             if NEXT["gen"] != gen:
                 return
-            t = QUEUE[i] if 0 <= i < len(QUEUE) else None
+            c = QUEUE[cur] if 0 <= cur < len(QUEUE) else None
+            i = next_index(cur)
+            t = QUEUE[i] if i >= 0 else None
+            if t is not None and c is not None and safe_path(t["path"]) == safe_path(c["path"]):
+                # the same file again (Repeat one, a track listed twice in a row; compared by real
+                # path, as the renderer knows it, so "A/./x" or a link to x is the same): not
+                # armed. The renderer moving on to it cannot be told from the track playing on, so
+                # the watcher starts it when this one ends: not gapless, about a second of silence
+                # with the USB DAC (a 1 s tick), 2 to 4 s with the WiiM (it is seen as stopped
+                # after two 2 s ticks).
+                t = None
         r = RENDER.get(OUT["mode"])
         if r is None:
             return
@@ -1173,13 +1386,19 @@ def run_web(root):
                     with QLOCK:
                         if NEXT["gen"] != gen:
                             return              # the queue moved on while we waited
-                    r.arm_next(track_uri(t) if t else "")
+                    uri = track_uri(t) if t else ""
+                    r.arm_next(uri)
+                    note_armed(c and c["id"], uri)
             else:
                 with TRANSPORT:
                     with QLOCK:
                         if NEXT["gen"] != gen:
                             return
-                    r.set_uri(upnp_url(t["path"]) if t else "", track_didl(t) if t else "", nxt=True)
+                    uri = upnp_url(t["path"]) if t else ""
+                    if ARMED["cur"] == (c and c["id"]) and ARMED["uri"] == uri:
+                        return                  # given already (an edit that left the next track alone)
+                    r.set_uri(uri, track_didl(t) if t else "", nxt=True)
+                    note_armed(c and c["id"], uri)
         except OSError:
             pass
 
@@ -1198,12 +1417,19 @@ def run_web(root):
                 t = QUEUE[i]
                 NEXT["gen"] += 1
                 gen = NEXT["gen"]
+            tok = gen
             nodac = False
             r = R()
             local = isinstance(r, MpvOut)
             if local:
                 stage_window(i)
-                PICK.update(gen=gen, i=i)
+                PICK.update(gen=gen, i=i, tok=tok)
+                with QLOCK:
+                    # while the pick is copied to RAM the old track plays on, but is not current
+                    # any more: it is a pick still loading (pending()), as after a pick from the
+                    # folder view. With QIDX left on it, its gapless move to its next track, or
+                    # an edit (which moves only a pending pick along), cancelled the pick.
+                    QIDX = -1
         if local:
             st = stager()
             if st:                              # no lock held here: Stop can cancel us
@@ -1211,18 +1437,27 @@ def run_web(root):
         with TRANSPORT:
             with QLOCK:
                 if NEXT["gen"] != gen:
-                    return False
+                    # an edit to the list while this pick loaded moved the pick along with its
+                    # track (see edit()); Stop, another pick or an output switch supersede it
+                    if not (local and PICK["tok"] == tok and PICK["gen"] == NEXT["gen"]
+                            and 0 <= PICK["i"] < len(QUEUE) and QUEUE[PICK["i"]] is t):
+                        return False
+                    i, gen = PICK["i"], NEXT["gen"]
             if r is not RENDER.get(OUT["mode"]):
                 return False                    # the output was switched meanwhile
             if local:
                 fresh = read_tags(safe_path(t["path"]))   # cached by mtime+size: cheap
                 with QLOCK:
                     if i < len(QUEUE) and QUEUE[i] is t:
+                        old = (t.get("rate"), t.get("bits"), t.get("duration"), t.get("float"))
                         for k in ("rate", "bits", "duration"):
                             if fresh.get(k):
                                 t[k] = fresh[k]
                         t["float"] = bool(fresh.get("float"))
+                        if old != (t.get("rate"), t.get("bits"), t.get("duration"), t.get("float")):
+                            QMETA["rev"] += 1   # the page shows the new length
                 r.take_end()                    # forget end events from before this track
+                note_armed(None, None)
                 try:
                     r.set_uri(track_uri(t), start=start, sticky=resume)
                 except NoDac:
@@ -1233,6 +1468,7 @@ def run_web(root):
                         pass
             else:
                 r.set_uri(upnp_url(t["path"]), track_didl(t))
+                note_armed(None, None)
             if not nodac:
                 r.play()
             with QLOCK:
@@ -1243,14 +1479,19 @@ def run_web(root):
                 LOCAL["warn"] = "No USB DAC connected - the music starts when it is back"
         qsave()
         if not nodac:
-            threading.Thread(target=set_next, args=(i + 1, gen), daemon=True).start()
+            threading.Thread(target=set_next, args=(i, gen), daemon=True).start()
         return True
 
-    def our_index(uri):
+    def our_index(uri, prefer=()):
+        """The queue index of the track at uri, -1 if it is not ours. prefer: indices to try first
+        (the current track, the one expected next): the same file can be in the queue twice."""
         u = uri or ""
         if OUT["mode"] != "local":
             u = urllib.parse.unquote(u)
         with QLOCK:
+            for i in prefer:
+                if 0 <= i < len(QUEUE) and u in track_idents(QUEUE[i]):
+                    return i
             for i, t in enumerate(QUEUE):
                 if u in track_idents(t):
                     return i
@@ -1306,10 +1547,15 @@ def run_web(root):
             SCAN["running"] = True
         albums, seen, dirty = LIB["albums"], set(), 0
         sides = {}                  # parent rel -> "cached" | "fresh"
+        pls = []                    # .m3u / .m3u8 files in the library (Load offers them)
         try:
             for dirpath, dirnames, filenames in os.walk(ROOT):
                 dirnames[:] = [d for d in dirnames
                                if not d.startswith(".") and d.lower() not in ART_SKIP]
+                if len(pls) < 2000:
+                    d = os.path.relpath(dirpath, ROOT)
+                    pls += [f if d == "." else os.path.join(d, f) for f in sorted(filenames)
+                            if os.path.splitext(f)[1].lower() in PL_EXTS and not f.startswith(".")]
                 audio = sorted(f for f in filenames
                                if os.path.splitext(f)[1].lower() in AUDIO_EXTS)
                 if not audio:
@@ -1363,6 +1609,7 @@ def run_web(root):
                 if k not in seen:
                     del albums[k]
             SCAN["count"] = len(albums)
+            LIB["playlists"] = sorted(pls[:2000], key=str.casefold)
             jsave(LIBFILE, LIB)
         finally:
             SCAN["running"] = False
@@ -1384,16 +1631,38 @@ def run_web(root):
 
     def qsave():
         with QLOCK:
-            jsave(QFILE, {"root": ROOT, "queue": QUEUE, "qindex": QIDX})
+            jsave(QFILE, {"root": ROOT, "queue": QUEUE, "qindex": QIDX,
+                          "play": {"shuffle": PLAY["shuffle"], "repeat": PLAY["repeat"],
+                                   "order": PLAY["order"]},
+                          "meta": {k: QMETA[k] for k in META_KEYS}})
 
     saved = jload(QFILE, None)
     if saved and saved.get("root") == ROOT:
         with QLOCK:
-            QUEUE[:] = saved.get("queue", [])
+            QUEUE[:] = [t for t in saved.get("queue", [])
+                        if isinstance(t, dict) and isinstance(t.get("path"), str)][:MAXQ]
+            ids = [t.get("id") for t in QUEUE]
+            if all(isinstance(x, int) for x in ids) and len(set(ids)) == len(ids):
+                QMETA["nextid"] = max(ids, default=0) + 1
+            else:
+                give_ids(QUEUE)                 # a queue saved before entries had ids
+            pl = saved.get("play") if isinstance(saved.get("play"), dict) else {}
+            if pl.get("shuffle") in ("tracks", "albums"):
+                PLAY["shuffle"] = pl["shuffle"]
+                kind, order = (int if pl["shuffle"] == "tracks" else str), pl.get("order")
+                PLAY["order"] = [x for x in order if type(x) is kind] if isinstance(order, list) else []
+            if pl.get("repeat") in ("all", "one"):
+                PLAY["repeat"] = pl["repeat"]
+            fix_order(None)
+            meta = saved.get("meta") if isinstance(saved.get("meta"), dict) else {}
+            for k in ("file", "label"):
+                QMETA[k] = meta[k] if isinstance(meta.get(k), str) else None
+            QMETA["dirty"] = meta.get("dirty") is True
             # keep the queue but start idle: a qindex saved mid-play (Desktop button, crash)
             # made the watcher "resume" it seconds after start, or hours later when a DAC
             # appeared. The WiiM keeps playing on its own, so there it is still followed.
-            QIDX = saved.get("qindex", -1) if OUT["mode"] == "wiim" else -1
+            qi = saved.get("qindex", -1)
+            QIDX = qi if OUT["mode"] == "wiim" and type(qi) is int and 0 <= qi < len(QUEUE) else -1
     threading.Thread(target=scanner, daemon=True).start()
 
     def end_queue(warn="", if_gen=None):
@@ -1418,12 +1687,13 @@ def run_web(root):
     def end_queue_w(warn=""):
         end_queue(warn, if_gen=W["gen"])
 
-    def local_stopped(i, n, r):
-        """mpv went idle while queue entry i was current: decide from mpv's end-file reason."""
+    def local_stopped(i, nx, r):
+        """mpv went idle while queue entry i was current: decide from mpv's end-file reason.
+        nx: what plays after entry i (next_index() as the watcher's tick read it)."""
         global QIDX
         e = r.take_end()
         reason = e["reason"] if e else None
-        k = our_index(e.get("path")) if e and e.get("path") else -1
+        k = our_index(e.get("path"), prefer=(i, nx)) if e and e.get("path") else -1
         if k >= 0 and k != i and reason in ("stop", "quit", "redirect"):
             e, reason, k = None, None, -1       # the event of an earlier replace, not this track's end
         if k >= 0 and k != i:                   # it was the armed next track that ended/failed:
@@ -1434,6 +1704,7 @@ def run_web(root):
                     QIDX = k
                     NEXT["gen"] += 1
                     W["gen"] = NEXT["gen"]
+                    nx = next_index(k)
             i, W["last_rel"] = k, 0
             qsave()
         if LOCAL.pop("lost_stop", False):
@@ -1448,8 +1719,8 @@ def run_web(root):
         W["stopped"] = 0
         if reason == "eof":                     # the track ended; the next one was not armed
             LOCAL["retries"] = 0
-            if i + 1 < n:
-                play_index_w(i + 1)
+            if nx >= 0:
+                play_index_w(nx)
             else:
                 end_queue_w()
             return
@@ -1485,44 +1756,99 @@ def run_web(root):
             play_index_w(i, start=max(0, W["last_rel"] - 1), resume=True)
             return
         LOCAL["retries"] = 0                    # this file will not play
-        if i + 1 < n:
+        with QLOCK:                             # the next one in the play order (not Repeat one's
+            sk, n = order_next(i, PLAY["repeat"] != "off"), len(QUEUE)   # same track again)
+        LOCAL["skips"] += 1                     # Repeat all with no playable track: stop going round
+        if sk >= 0 and sk != i and LOCAL["skips"] < n:
             LOCAL["warn"] = f"Skipped a track that would not play: {t.get('title', '')}"
-            play_index_w(i + 1)
+            play_index_w(sk)
         else:
+            LOCAL["skips"] = 0
             end_queue_w(f"A track would not play: {t.get('title', '')}")
+
+    def armed_uris():
+        return {urllib.parse.unquote(u) for u in (ARMED["uri"], ARMED["was"]) if u}
+
+    def follow(i, j, rel, gen, watcher):
+        """The renderer moved on to entry j by itself (gapless) while QIDX was i: make j current,
+        plan the RAM copies from it and arm what follows it. gen: the generation the caller looked
+        at; False when a user action or the watcher got there first."""
+        global QIDX
+        with TRANSPORT:
+            with QLOCK:
+                if QIDX != i or NEXT["gen"] != gen:
+                    return False
+                QIDX = j
+                NEXT["gen"] += 1
+                gen = NEXT["gen"]
+                if watcher:
+                    W["gen"] = gen
+            stage_window(j)
+        qsave()
+        W["last_rel"], W["stopped"] = rel, 0
+        LOCAL["retries"] = 0
+        threading.Thread(target=set_next, args=(j, gen), daemon=True).start()
+        return True
+
+    def catch_up():
+        """Before a user's edit or command: the watcher notices a gapless move to the next track
+        only on its next tick (up to 1 s; 2 s on the WiiM), and until then QIDX names the track that
+        just ended. Near the end of a track, ask the renderer now and follow it, so the action
+        applies to the track really playing. Only then: the question is a round trip (5 s when a
+        WiiM hangs), so it is a quick one (1 s at most) and no lock is held while it is asked
+        (follow() checks that nothing changed meanwhile)."""
+        with QLOCK:
+            i, gen = QIDX, NEXT["gen"]
+            nx = next_index(i) if i >= 0 else -1
+            dur = (QUEUE[i].get("duration") or 0) if 0 <= i < len(QUEUE) else 0
+        r = RENDER.get(OUT["mode"])
+        if i < 0 or nx < 0 or nx == i or r is None:
+            return
+        if dur and W["last_rel"] < dur - 4:
+            return                  # more than 4 s were left when the watcher last looked (at most
+                                    # 2 s ago; a seek updates it at once): this track has not ended
+        try:
+            pos = r.where(timeout=1)
+        except OSError:
+            return
+        if pos["uri"] and our_index(pos["uri"], prefer=(i, nx)) == nx:
+            follow(i, nx, pos["rel"], gen, watcher=False)
 
     def watch_once():
         global QIDX
         with QLOCK:
             i, n = QIDX, len(QUEUE)
             W["gen"] = NEXT["gen"]
+            nx = next_index(i)
         if i < 0 or not n:
             W["stopped"] = 0
             return
         r = R()
         local = isinstance(r, MpvOut)
         pos, tstate = r.position(), r.state()
-        j = our_index(pos["uri"])
+        j = our_index(pos["uri"], prefer=(i, nx))
         if pos["uri"] and j < 0:
+            if urllib.parse.unquote(pos["uri"]) in armed_uris():
+                # the renderer moved on to the next track we gave it, and an edit took that track
+                # out of the list a moment before: go on with what follows in the list now
+                if nx >= 0:
+                    play_index_w(nx)
+                else:
+                    with TRANSPORT:
+                        with QLOCK:
+                            if NEXT["gen"] != W["gen"]:
+                                return
+                        r.stop()
+                    end_queue_w()
+                return
             end_queue_w()                         # another source took the device: stand down
             return
         if j >= 0 and j != i:                   # the device advanced on its own (gapless)
-            with TRANSPORT:
-                with QLOCK:
-                    if QIDX != i or NEXT["gen"] != W["gen"]:
-                        return                  # a user action got there first
-                    QIDX = j
-                    NEXT["gen"] += 1
-                    gen = W["gen"] = NEXT["gen"]
-                stage_window(j)
-            qsave()
-            W["last_rel"], W["stopped"] = pos["rel"], 0
-            LOCAL["retries"] = 0
-            threading.Thread(target=set_next, args=(j + 1, gen), daemon=True).start()
+            follow(i, j, pos["rel"], W["gen"], watcher=True)
             return
         if tstate == "STOPPED":
             if local:
-                local_stopped(i, n, r)
+                local_stopped(i, nx, r)
                 return
             W["stopped"] += 1                   # WiiM: no events, judge from position
             if W["stopped"] >= 2:
@@ -1530,8 +1856,8 @@ def run_web(root):
                     qdur = QUEUE[i].get("duration", 0) if i < len(QUEUE) else 0
                 dur = pos["dur"] or qdur
                 W["stopped"] = 0
-                if dur and W["last_rel"] >= dur - 5 and i + 1 < n:
-                    play_index_w(i + 1)
+                if dur and W["last_rel"] >= dur - 5 and nx >= 0:
+                    play_index_w(nx)
                 else:
                     end_queue_w()                 # user stop, or end of queue
             return
@@ -1552,6 +1878,8 @@ def run_web(root):
                     LOCAL["warn"] = ""
                 if LOCAL["retries"] and pos["rel"] > LOCAL.get("resume_at", 0) + 20:
                     LOCAL["retries"] = 0        # it has played on fine since the last resume
+                if LOCAL["skips"] and pos["rel"] > 5:
+                    LOCAL["skips"] = 0          # a track plays: skipping bad ones may go round again
         if pos["rel"]:
             W["last_rel"] = pos["rel"]
 
@@ -1566,6 +1894,812 @@ def run_web(root):
                 sys.stderr.write("watcher: " + traceback.format_exc())
 
     # (the watcher starts after the port is bound: see the end of run_web)
+
+    # -------------------------------------------------- editing the queue while it plays
+    EPOCH = os.urandom(3).hex()         # in the page's list revision: a restart is a new list
+
+    class Edit:
+        """What an edit wants besides its change to QUEUE / PLAY (see edit())."""
+        def __init__(self, cur):
+            self.cur = cur              # the index edits treat as current (playing or loading), or -1
+            self.dirty = True           # the list's content changed
+            self.replace = False        # a new list: nothing of the old one plays on
+            self.play = False           # with replace: start the new list
+            self.start = None           # where Play starts when nothing plays
+            self.msg, self.err = "OK", None
+            self.undo = None            # the token that undoes this edit
+
+    def stop_if(gen):
+        """Stop for an edit that left nothing to play, unless something newer happened since."""
+        global QIDX
+        with TRANSPORT:
+            with QLOCK:
+                if NEXT["gen"] != gen:
+                    return
+                QIDX = -1
+                NEXT["gen"] += 1
+            r = RENDER.get(OUT["mode"])
+            try:
+                if r is not None:
+                    r.stop()
+            except OSError:
+                pass
+        qsave()
+
+    def edit(fn, undo=None):
+        """Change the list with fn(c): it gets an Edit, runs with both locks held, and returns False
+        when it changed nothing. undo: a label, for an edit the page offers to undo.
+        The track playing plays on and QIDX follows it; a pick still loading follows its track;
+        the RAM copies are planned again and the renderer's next track is armed again if it
+        changed (the generation bump makes waiting arming threads drop out). An edit that takes
+        out the track playing (or loading) starts the one after it in the old play order, or
+        stops when there is none."""
+        global QIDX
+        restart = None
+        catch_up()                              # the track that just started, not the one that ended
+        with TRANSPORT:
+            with QLOCK:
+                playing = QIDX >= 0
+                cur = QIDX if playing else pending()
+                cur_t = QUEUE[cur] if cur >= 0 else None
+                old_ids = [QUEUE[k]["id"] for k in play_seq()]
+                nx = next_index(QIDX) if playing else -1
+                old_next = QUEUE[nx] if nx >= 0 else None
+                pa = LOCAL.get("paused_at")
+                pa_t = QUEUE[pa[0]] if pa and 0 <= pa[0] < len(QUEUE) else None
+                c = Edit(cur)
+                snap = undo and {"queue": list(QUEUE), "play": dict(PLAY, order=list(PLAY["order"])),
+                                 "meta": {k: QMETA[k] for k in META_KEYS}}
+                if fn(c) is False:
+                    return c
+                at = {t["id"]: k for k, t in enumerate(QUEUE)}
+                new_cur = at.get(cur_t["id"], -1) if cur_t is not None and not c.replace else -1
+                fix_order(QUEUE[new_cur] if new_cur >= 0 else None)
+                QMETA["rev"] += 1
+                QMETA["edits"] += 1
+                if c.dirty:
+                    QMETA["dirty"] = True
+                if undo:
+                    c.undo = os.urandom(6).hex()
+                    UNDO.clear()
+                    UNDO.update(snap, label=undo, token=c.undo, edits=QMETA["edits"])
+                NEXT["gen"] += 1
+                gen = NEXT["gen"]
+                if c.replace:                   # a new list: play it, or stop what played
+                    restart = first_index() if c.play else (-1 if cur_t is not None else None)
+                elif cur_t is not None and new_cur < 0:
+                    p = old_ids.index(cur_t["id"])
+                    later = old_ids[p + 1:] + (old_ids[:p] if PLAY["repeat"] != "off" else [])
+                    restart = next((at[x] for x in later if x in at), -1)
+                if playing:
+                    QIDX = new_cur              # -1 when it was taken out: the restart takes over
+                elif new_cur >= 0:
+                    PICK.update(gen=gen, i=new_cur)
+                if c.start is not None:
+                    LOCAL["paused_at"] = (c.start, 0)
+                elif pa is not None:            # where Play starts again (after a NAS outage)
+                    k = at.get(pa_t["id"], -1) if pa_t is not None else -1
+                    if k >= 0:
+                        LOCAL["paused_at"] = (k, pa[1])
+                    else:
+                        LOCAL.pop("paused_at", None)
+                qi = QIDX
+                nn = next_index(qi) if qi >= 0 else -1
+                new_next = QUEUE[nn] if nn >= 0 else None
+                anchor = qi if qi >= 0 else new_cur
+                rearm = qi >= 0
+                if rearm and new_next is old_next:
+                    # the same next track, armed already under the name it would get now: arming
+                    # it again is a round trip to the renderer with the transport lock held (all
+                    # of it waits on an mpv or WiiM that is slow to answer), for nothing
+                    ct = QUEUE[qi]
+                    if new_next is None or safe_path(new_next["path"]) == safe_path(ct["path"]):
+                        want = ""
+                    else:
+                        want = track_uri(new_next) if OUT["mode"] == "local" else upnp_url(new_next["path"])
+                    rearm = not (ARMED["cur"] == ct["id"] and ARMED["uri"] == want)
+            qsave()
+            r = RENDER.get(OUT["mode"])
+            if restart is not None and isinstance(r, MpvOut):
+                # the track playing was taken out (or a new list replaces it): while the one that
+                # starts instead is copied to RAM, mpv must not move on to the old next track
+                try:
+                    r.arm_next("")
+                    note_armed(None, "")
+                except OSError:
+                    pass
+            if c.replace and not c.play and c.start is not None:
+                stage_window(c.start)           # a list loaded to play later: its start, in RAM
+            if restart is None and anchor >= 0:
+                if qi >= 0 and isinstance(r, MpvOut) and new_next is not old_next:
+                    # out at once: the old next track would play if this one ended before the new
+                    # one is copied to RAM and armed; and before the RAM copies are planned again,
+                    # which may delete the copy mpv has armed
+                    try:
+                        r.arm_next("")
+                        note_armed(None, "")
+                    except OSError:
+                        pass
+                stage_window(anchor)            # copy what is now ahead, drop what no longer is
+                if rearm:
+                    threading.Thread(target=set_next, args=(qi, gen), daemon=True).start()
+        if restart is not None:
+            if restart >= 0:
+                play_index(restart, if_gen=gen)
+            else:
+                stop_if(gen)
+        return c
+
+    def plural(n, what):
+        if n != 1:
+            what = what[:-1] + "ies" if re.search(r"[^aeiou]y$", what) else what + "s"
+        return f"{n} {what}"
+
+    def order_after(ct, ents):
+        """With shuffle on, ents play right after ct, the track playing (with shuffle albums, their
+        albums come after ct's album). Call with QLOCK held."""
+        o = PLAY["order"]
+        if PLAY["shuffle"] == "tracks":
+            mv = {t["id"] for t in ents}
+            o = [x for x in o if x not in mv]
+            p = o.index(ct["id"]) + 1 if ct is not None and ct["id"] in o else 0
+            o[p:p] = [t["id"] for t in ents]
+        elif PLAY["shuffle"] == "albums":
+            ck = album_key(ct) if ct is not None else None
+            keys = [a for a in dict.fromkeys(album_key(t) for t in ents) if a != ck]
+            o = [a for a in o if a not in keys]
+            p = o.index(ck) + 1 if ck in o else 0
+            o[p:p] = keys
+        PLAY["order"] = o
+
+    def op_add(tracks, nxt):
+        """Add tracks at the end of the list, or (nxt) right after the track playing."""
+        new = make_entries(tracks[:MAXQ])           # tags read before the locks are taken
+        if not new:
+            c = Edit(-1)
+            c.err = "no playable tracks"
+            return c
+
+        def fn(c):
+            room = MAXQ - len(QUEUE)
+            if room <= 0:
+                c.err = f"the queue is full ({MAXQ} tracks)"
+                return False
+            ents = new[:room]
+            give_ids(ents)
+            if nxt:
+                at = c.cur + 1 if c.cur >= 0 else 0
+                ct = QUEUE[c.cur] if c.cur >= 0 else None
+                QUEUE[at:at] = ents
+                order_after(ct, ents)           # with shuffle: right after the track playing, too
+                if c.cur < 0:
+                    c.start = 0                 # nothing plays: Play starts with them
+                c.msg = albums_next_msg(ct, ents) or plural(len(ents), "track") + " to play next"
+            else:
+                QUEUE.extend(ents)
+                c.msg = "Added " + plural(len(ents), "track")
+            if len(ents) < len(new):
+                c.msg += f" (the queue holds {MAXQ} at most)"
+        return edit(fn)
+
+    def albums_next_msg(ct, ents):
+        """With shuffle albums, Play next cannot put a track inside the album playing (each album
+        keeps its own order): say what it does instead. None with any other mode."""
+        if PLAY["shuffle"] != "albums" or ct is None:
+            return None
+        same = sum(1 for t in ents if album_key(t) == album_key(ct))
+        parts = []
+        if len(ents) > same:
+            parts.append(plural(len(ents) - same, "track") + ": the album plays after the one playing")
+        if same:
+            parts.append(plural(same, "track") + " of the album playing: in its order")
+        return "Shuffle albums: " + "; ".join(parts)
+
+    def op_play_next(ids):
+        """Rows already in the list move to right after the track playing (no copy is added).
+        With shuffle albums their albums play after the album playing; a row of the album playing
+        cannot move ahead inside it (each album plays in its own order) and is refused."""
+        ids = set(ids)
+
+        def fn(c):
+            ct = QUEUE[c.cur] if c.cur >= 0 else None
+            move = [t for t in QUEUE if t["id"] in ids and t is not ct]
+            stay = 0                            # rows of the album playing (shuffle albums)
+            if PLAY["shuffle"] == "albums" and ct is not None:
+                stay = sum(1 for t in move if album_key(t) == album_key(ct))
+                move = [t for t in move if album_key(t) != album_key(ct)]
+                if not move and ids - {ct["id"]}:
+                    c.err = ("with Shuffle albums the album playing keeps its own order: to play this "
+                             "track next, turn Shuffle off or to tracks")
+                    return False
+            if not move:
+                c.err = "not in the queue (any more)" if not ct or ct["id"] not in ids else "it is playing"
+                return False
+            moving = {t["id"] for t in move}    # (rows that stay keep their place in the list)
+            rest = [t for t in QUEUE if t["id"] not in moving]
+            at = next(k for k, t in enumerate(rest) if t is ct) + 1 if ct is not None else 0
+            QUEUE[:] = rest[:at] + move + rest[at:]
+            order_after(ct, move)
+            if c.cur < 0:
+                c.start = 0
+            c.msg = albums_next_msg(ct, move) or plural(len(move), "track") + " to play next"
+            if stay:
+                c.msg += (f"; {plural(stay, 'track')} of the album playing "
+                          + ("stays" if stay == 1 else "stay") + " in its order (turn Shuffle off or"
+                          " to tracks to play " + ("it" if stay == 1 else "them") + " next)")
+        return edit(fn)
+
+    def op_remove(ids):
+        ids = set(ids)
+
+        def fn(c):
+            n = len(QUEUE)
+            QUEUE[:] = [t for t in QUEUE if t["id"] not in ids]
+            if len(QUEUE) == n:
+                c.err = "not in the queue (any more)"
+                return False
+            c.msg = "Removed " + plural(n - len(QUEUE), "track")
+        return edit(fn, undo="remove")
+
+    def op_move(tid, by):
+        def fn(c):
+            k = next((k for k, t in enumerate(QUEUE) if t["id"] == tid), -1)
+            if k < 0:
+                c.err = "not in the queue (any more)"
+                return False
+            j = k + by
+            if not 0 <= j < len(QUEUE):
+                c.msg = "already at the " + ("top" if by < 0 else "bottom")
+                return False
+            QUEUE[k], QUEUE[j] = QUEUE[j], QUEUE[k]
+        return edit(fn)
+
+    def op_clear():
+        def fn(c):
+            keep = [QUEUE[c.cur]] if c.cur >= 0 else []     # the track playing stays, and plays on
+            if len(QUEUE) == len(keep):
+                c.msg = "nothing to clear"
+                return False
+            QUEUE[:] = keep
+            c.msg = "Cleared the queue" + ("; the track playing stays" if keep else "")
+        return edit(fn, undo="clear")
+
+    def op_randomize():
+        """Shuffle the list itself, once, where the page shows it; the track playing goes to the top
+        (and plays on), so in list order everything else follows it."""
+        def fn(c):
+            if len(QUEUE) < 2:
+                c.msg = "nothing to randomize"
+                return False
+            ct = QUEUE[c.cur] if c.cur >= 0 else None
+            rest = [t for t in QUEUE if t is not ct]
+            random.shuffle(rest)
+            QUEUE[:] = ([ct] if ct is not None else []) + rest
+            c.msg = "Randomized the list" + ("; the track playing is at the top" if ct else "")
+        return edit(fn, undo="randomize")
+
+    def trackno(t):                             # entries queued before "track" was kept
+        return t["track"] if "track" in t else num(os.path.basename(t["path"]))
+
+    SORTS = {"artist": lambda t: ((t.get("albumartist") or t.get("artist") or "").casefold(),
+                                  (t.get("album") or "").casefold(), t.get("disc") or 0, trackno(t)),
+             "album": lambda t: ((t.get("album") or "").casefold(),
+                                 (t.get("albumartist") or t.get("artist") or "").casefold(),
+                                 t.get("disc") or 0, trackno(t)),
+             "track": lambda t: (t.get("disc") or 0, trackno(t)),
+             "title": lambda t: ((t.get("title") or "").casefold(), (t.get("artist") or "").casefold())}
+
+    def op_sort(by):
+        """Sort the list (stable; the track playing plays on wherever it lands), or reverse it."""
+        def fn(c):
+            if len(QUEUE) < 2:
+                c.msg = "nothing to sort"
+                return False
+            if by == "reverse":
+                QUEUE.reverse()
+            else:
+                QUEUE.sort(key=SORTS[by])
+            c.msg = "Reversed the list" if by == "reverse" else f"Sorted by {by}"
+        return edit(fn, undo="sort")
+
+    def op_dedupe():
+        """Each file once: the first of its rows stays (the row playing, if it is one of them)."""
+        with QLOCK:
+            pairs = [(t["id"], t["path"]) for t in QUEUE]
+        key = {tid: safe_path(p) or p for tid, p in pairs}  # one spelling per file; no lock held
+
+        def fn(c):
+            ct = QUEUE[c.cur] if c.cur >= 0 else None
+            seen = {key.get(ct["id"], ct["path"]): ct["id"]} if ct is not None else {}
+            keep = []
+            for t in QUEUE:
+                k = key.get(t["id"], t["path"])
+                if seen.setdefault(k, t["id"]) == t["id"]:
+                    keep.append(t)
+            if len(keep) == len(QUEUE):
+                c.msg = "no duplicates"
+                return False
+            c.msg = "Removed " + plural(len(QUEUE) - len(keep), "duplicate")
+            QUEUE[:] = keep
+        return edit(fn, undo="remove duplicates")
+
+    def op_missing():
+        """Take out rows whose file is gone from the library. A file on a share that cannot be
+        reached right now (its top folder missing or empty: the NAS is off) is kept, and nothing is
+        removed when the music folder itself cannot be read."""
+        with QLOCK:
+            pairs = [(t["id"], t["path"]) for t in QUEUE]
+        tops, gone, away = {}, set(), 0               # no lock held: a NAS can be slow
+
+        def reachable(top):
+            if top not in tops:
+                try:
+                    with os.scandir(os.path.join(ROOT_REAL, top)) as it:
+                        tops[top] = next(it, None) is not None
+                except OSError:
+                    tops[top] = False
+            return tops[top]
+        for tid, rel in pairs:
+            p = safe_path(rel)
+            if p and os.path.isfile(p):
+                continue
+            if reachable(rel.split("/", 1)[0] if "/" in rel else ""):
+                gone.add(tid)
+            else:
+                away += 1
+        note = f" ({plural(away, 'track')} on a share that cannot be reached kept)" if away else ""
+        if pairs and not reachable(""):
+            c = Edit(-1)                        # (every row missing, the shares there: they go)
+            c.err = "the music folder cannot be read: is the music share reachable? Nothing removed."
+            return c
+
+        def fn(c):
+            ct = QUEUE[c.cur] if c.cur >= 0 else None     # playing from RAM: let it finish
+            keep = [t for t in QUEUE if t["id"] not in gone or t is ct]
+            if len(keep) == len(QUEUE):
+                c.msg = "no missing files" + note
+                return False
+            c.msg = "Removed " + plural(len(QUEUE) - len(keep), "missing track") + note
+            QUEUE[:] = keep
+        return edit(fn, undo="remove missing")
+
+    def op_undo(token):
+        """Put back the list as it was before the last destructive edit, if nothing changed since.
+        The track playing plays on if it is in that list; if not, the music stops."""
+        def fn(c):
+            if not UNDO or UNDO.get("token") != token or UNDO.get("edits") != QMETA["edits"]:
+                c.err = "nothing to undo: the queue has changed since"
+                return False
+            QUEUE[:] = UNDO["queue"]
+            PLAY.update(UNDO["play"])
+            QMETA.update(UNDO["meta"])
+            meta_check(QMETA)
+            c.dirty = False
+            c.msg = "Undone: " + UNDO["label"]
+            UNDO.clear()
+        return edit(fn)
+
+    # -------------------------------------------------- saved playlists (.m3u8)
+    def pl_name(name):
+        """A playlist name as typed, cleaned, or None: no path separators, not hidden, no control
+        characters, at most 80 characters ("x.m3u8" typed is the name "x")."""
+        if not isinstance(name, str):
+            return None
+        name = name.strip()
+        for ext in PL_EXTS:
+            if name.lower().endswith(ext):
+                name = name[:-len(ext)].rstrip()
+        if (not name or len(name) > 80 or name.startswith(".") or "/" in name or "\\" in name
+                or any(ord(ch) < 32 or ord(ch) == 127 for ch in name)
+                or len((name + ".m3u8").encode()) > 255):
+            return None
+        return name
+
+    def meta_check(m):
+        """A list whose saved playlist file is gone (deleted, or removed by hand) is not saved
+        anywhere: else Save would quietly write the deleted playlist again."""
+        if m.get("file") and not pl_file(m["file"]):
+            m.update(file=None, dirty=True)
+
+    def pl_file(fname):
+        """The path of a saved playlist named by its file name, or None (not one of ours)."""
+        if (not isinstance(fname, str) or fname != os.path.basename(fname) or fname.startswith(".")
+                or "\0" in fname or os.path.splitext(fname)[1].lower() not in PL_EXTS):
+            return None
+        p = os.path.join(PL_DIR, fname)
+        try:
+            import stat
+            return p if stat.S_ISREG(os.lstat(p).st_mode) else None   # not a symlink
+        except OSError:
+            return None
+
+    with QLOCK:                         # at start: the playlist the saved queue came from may be gone
+        meta_check(QMETA)
+
+    def pl_clean_temps():
+        """Temporary files a crash left (a save is a hidden ".….tmp" until it is complete). Only
+        ones older than ten minutes: a desktop and a Pure Audio player may share the folder."""
+        try:
+            with os.scandir(PL_DIR) as it:
+                for e in it:
+                    if (re.fullmatch(r"\..+\.tmp", e.name) and e.is_file(follow_symlinks=False)
+                            and time.time() - e.stat(follow_symlinks=False).st_mtime > 600):
+                        try:
+                            os.unlink(e.path)
+                        except OSError:
+                            pass
+        except OSError:
+            pass
+    pl_clean_temps()
+
+    def pl_bytes(path):
+        """The bytes of a playlist file (no symlink followed, at most PL_MAX_BYTES)."""
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as f:
+            raw = f.read(PL_MAX_BYTES + 1)
+        if len(raw) > PL_MAX_BYTES:
+            raise ValueError("playlist file too large")
+        return raw
+
+    def pl_read(path):
+        """The text of a playlist file (no symlink followed, at most PL_MAX_BYTES)."""
+        raw = pl_bytes(path)
+        try:
+            return raw.decode("utf-8-sig")
+        except UnicodeDecodeError:              # an old .m3u in the Windows code page
+            return raw.decode("cp1252" if not path.lower().endswith(".m3u8") else "utf-8", "replace")
+
+    def pl_entry(line, base):
+        """One playlist entry as a path in the library, or None: outside the library, a stream,
+        not an audio file, or not there. base: the folder relative entries start from."""
+        s = line
+        if re.match(r"[A-Za-z][A-Za-z0-9+.-]*://", s):
+            u = urllib.parse.urlsplit(s)
+            if u.scheme.lower() != "file" or u.netloc not in ("", "localhost"):
+                return None                     # http and other streams: not files here
+            s = urllib.parse.unquote(u.path)
+        for x in ([s, s.replace("\\", "/")] if "\\" in s else [s]):   # also made on Windows
+            if re.match(r"[A-Za-z]:/", x):
+                continue                        # a Windows drive: nowhere on this machine
+            try:
+                if os.path.isabs(x):
+                    p = os.path.realpath(x)
+                    p = p if os.path.commonpath([ROOT_REAL, p]) == ROOT_REAL else None
+                else:
+                    p = safe_path(os.path.join(base, x))
+            except ValueError:
+                continue
+            if p and os.path.splitext(p)[1].lower() in AUDIO_EXTS and os.path.isfile(p):
+                return os.path.relpath(p, ROOT_REAL)
+        return None
+
+    def pl_lines(text):
+        """The entries of a playlist file: its lines, but split at line feeds only (and at a bare
+        CR in an old Mac file). splitlines() also splits at U+2028, U+0085 and others, which can be
+        in a file name or a title: a crafted title then became an entry of its own when a saved
+        playlist was read back. Only blanks and tabs around an entry are dropped."""
+        sep = "\n" if "\n" in text or "\r" not in text else "\r"
+        out = []
+        for line in text.split(sep):
+            line = line.strip(" \t\r\ufeff")
+            if line and not line.startswith("#"):
+                out.append(line)
+        return out
+
+    def pl_parse(text, base):
+        """(paths in the library, entries skipped, entries not read). Reading stops once the queue
+        would be full, or after 2 x MAXQ entries: each entry is a look at the disk (or the NAS),
+        and a 150,000-line file took five seconds."""
+        rels, skipped, lines = [], 0, pl_lines(text)
+        n = 0
+        for n, line in enumerate(lines, 1):
+            rel = pl_entry(line, base)
+            if rel is None:
+                skipped += 1
+            else:
+                rels.append(rel)
+            if len(rels) >= MAXQ or n >= 2 * MAXQ:
+                break
+        return rels, skipped, len(lines) - n
+
+    PL_COUNTS = {}                      # (file, mtime, size) -> entries: the dialog lists them all
+
+    def pl_count(path, st):
+        key = (path, st.st_mtime_ns, st.st_size)
+        if key not in PL_COUNTS:
+            try:
+                n = len(pl_lines(pl_read(path)))
+            except (OSError, ValueError):
+                return None
+            if len(PL_COUNTS) > 4 * PL_MAX_FILES:
+                PL_COUNTS.clear()
+            PL_COUNTS[key] = n
+        return PL_COUNTS[key]
+
+    def pl_how_many():
+        try:
+            with os.scandir(PL_DIR) as it:
+                return sum(1 for e in it if not e.name.startswith(".")
+                           and os.path.splitext(e.name)[1].lower() in PL_EXTS)
+        except OSError:
+            return 0
+
+    def pl_list():
+        saved = []
+        try:
+            with os.scandir(PL_DIR) as it:
+                for e in it:
+                    stem, ext = os.path.splitext(e.name)
+                    if (e.name.startswith(".") or ext.lower() not in PL_EXTS
+                            or not e.is_file(follow_symlinks=False)):
+                        continue
+                    try:
+                        st = e.stat(follow_symlinks=False)
+                    except OSError:
+                        continue                # deleted meanwhile (another page, by hand)
+                    saved.append({"file": e.name, "name": stem, "tracks": pl_count(e.path, st)})
+                    if len(saved) >= PL_MAX_FILES:
+                        break
+        except OSError:
+            pass
+        saved.sort(key=lambda x: (x["name"].casefold(), x["file"]))
+        lib = [{"path": r, "name": os.path.splitext(os.path.basename(r))[0], "where": os.path.dirname(r)}
+               for r in LIB.get("playlists", [])
+               if not any(r == h or r.startswith(h + "/") for h in HIDDEN)]
+        return {"saved": saved, "library": lib, "scanning": SCAN["running"]}
+
+    def pl_write(path, name, entries):
+        """Write entries as an extended M3U in UTF-8, paths relative to the music folder: copied
+        into the top of the music folder, the file also opens in VLC, foobar2000 or Winamp."""
+        clean = lambda v: re.sub(r"[\r\n]+", " ", str(v or ""))
+        lines = ["#EXTM3U", "#PLAYLIST:" + clean(name)]
+        for t in entries:
+            rel = t["path"]
+            if "\n" in rel or "\r" in rel:
+                continue                        # a file name with a line break cannot be listed
+            who = clean(t.get("artist"))
+            lines.append(f"#EXTINF:{int(t.get('duration') or 0) or -1},"
+                         + (who + " - " if who else "") + clean(t.get("title")))
+            lines.append("./" + rel if rel.startswith("#") else rel)   # "#..." would be a comment
+        tmp = pl_put("\n".join(lines) + "\n")
+        try:
+            os.replace(tmp, path)
+        except OSError:
+            os.unlink(tmp)
+            raise
+        pl_sync_dir()
+
+    PL_LOCK = threading.Lock()          # one save, rename or delete at a time
+
+    def pl_put(text):
+        """text in a new hidden temporary file in PL_DIR, on the disk (fsync) before the caller
+        moves it into place: a board is often switched off at the wall, and ext4 may hold data
+        for minutes. mkstemp creates the file (never opens a name or link someone planted), and
+        each writer has its own. Removed again if anything fails."""
+        os.makedirs(PL_DIR, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=PL_DIR, prefix=".", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                try:
+                    os.fchmod(f.fileno(), file_mode())
+                except OSError:                 # a disk with no Unix modes (vfat, some CIFS)
+                    pass
+                f.write(text if isinstance(text, bytes) else text.encode("utf-8"))
+                f.flush()
+                os.fsync(f.fileno())
+        except BaseException:
+            os.unlink(tmp)
+            raise
+        return tmp
+
+    def pl_sync_dir():
+        """Make a new name in PL_DIR durable too."""
+        try:
+            fd = os.open(PL_DIR, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        except OSError:
+            pass
+
+    def op_save(name, overwrite):
+        with PL_LOCK:
+            return op_save_(name, overwrite)
+
+    def op_save_(name, overwrite):
+        """Save the list (name None: as the playlist it was loaded from or saved as)."""
+        c = Edit(-1)
+        with QLOCK:
+            nm = pl_name(name) if name is not None else (QMETA["file"] and os.path.splitext(QMETA["file"])[0])
+            fname = (QMETA["file"] if name is None else None) or (nm and nm + ".m3u8")
+            entries, edits, own = [dict(t) for t in QUEUE], QMETA["edits"], QMETA["file"]
+        if not nm:
+            c.err = ("a name, please: up to 80 characters, no / or \\, not starting with a dot"
+                     if name is not None else "this list has no name yet: use Save as")
+            return c
+        if not entries:
+            c.err = "the queue is empty: nothing to save"
+            return c
+        path = os.path.join(PL_DIR, fname)
+        if os.path.lexists(path) and fname != own and not overwrite:
+            c.err, c.exists = f"a playlist named {nm} exists already", True
+            return c
+        if os.path.lexists(path) and not pl_file(fname):
+            c.err = "that name is taken by something that is not a playlist file"
+            return c
+        if not os.path.lexists(path) and pl_how_many() >= PL_MAX_FILES:
+            c.err = (f"{PL_MAX_FILES} playlists are saved, the most there can be: delete some first "
+                     "(or save over one)")
+            return c
+        try:
+            pl_write(path, nm, entries)
+        except OSError as e:
+            c.err = f"could not save: {e.strerror or e}"
+            return c
+        with QLOCK:
+            QMETA.update(file=fname, label=nm)
+            if QMETA["edits"] == edits:         # (an edit since the copy: still unsaved)
+                QMETA["dirty"] = False
+        qsave()
+        c.msg = f"Saved {nm} ({plural(len(entries), 'track')})"
+        return c
+
+    def op_rename(fname, to):
+        with PL_LOCK:
+            return op_rename_(fname, to)
+
+    def op_rename_(fname, to):
+        c = Edit(-1)
+        src, nm = pl_file(fname), pl_name(to)
+        if not src:
+            c.err = "no such playlist"
+            return c
+        if not nm:
+            c.err = "a name, please: up to 80 characters, no / or \\, not starting with a dot"
+            return c
+        new = nm + os.path.splitext(fname)[1]
+        dst = os.path.join(PL_DIR, new)
+        if new != fname:
+            # a playlist that names itself (#PLAYLIST:, as ours do) gets the new name inside too:
+            # a new copy is written and takes the new name. Only that line's bytes change (line
+            # ends, a byte-order mark and the rest stay as they are), and only in a file that is
+            # UTF-8; any other file is renamed as it is.
+            text = None
+            try:
+                old = pl_bytes(src)
+                old.decode("utf-8")
+                new_b, n = re.subn(rb"(?m)^(\xef\xbb\xbf)?#PLAYLIST:[^\r\n]*",
+                                   lambda m: (m.group(1) or b"") + b"#PLAYLIST:" + nm.encode("utf-8"),
+                                   old, count=1)
+                text = new_b if n else None
+            except (OSError, ValueError):       # (UnicodeDecodeError is a ValueError)
+                pass
+            tmp = None
+            try:
+                tmp = pl_put(text) if text is not None else None
+                body = tmp or src
+                if (os.path.lexists(dst) and os.path.samefile(src, dst) and new.lower() == fname.lower()
+                        and os.lstat(src).st_nlink == 1):
+                    # only the case changes, on a disk that ignores case: one name, one file. (Two
+                    # names of one file, left by a crash between link and unlink, are two
+                    # playlists: renaming one onto the other is refused like any taken name.)
+                    os.replace(body, dst)
+                else:
+                    try:
+                        os.link(body, dst)      # fails if the name is taken: never overwrites,
+                    except FileExistsError:     # also where only the case differs ("Rock" and
+                        raise                   # "rock" are two playlists)
+                    except OSError:             # a disk without hard links: no race-free way
+                        if os.path.lexists(dst):
+                            raise FileExistsError(dst)
+                        os.rename(body, dst)
+                    if os.path.lexists(src):
+                        os.unlink(src)
+            except FileExistsError:
+                c.err = f"a playlist named {nm} exists already"
+                return c
+            except OSError as e:
+                c.err = f"could not rename: {e.strerror or e}"
+                return c
+            finally:
+                if tmp and os.path.lexists(tmp):
+                    os.unlink(tmp)
+            pl_sync_dir()
+        with QLOCK:
+            for m in (QMETA, UNDO.get("meta") or {}):  # (Undo must not bring back the old name)
+                if m.get("file") == fname:
+                    m.update(file=new, label=nm)
+        qsave()
+        c.msg = f"Renamed to {nm}"
+        return c
+
+    def op_delete(fname):
+        with PL_LOCK:
+            return op_delete_(fname)
+
+    def op_delete_(fname):
+        c = Edit(-1)
+        p = pl_file(fname)
+        if not p:
+            c.err = "no such playlist"
+            return c
+        try:
+            os.unlink(p)
+        except OSError as e:
+            c.err = f"could not delete: {e.strerror or e}"
+            return c
+        pl_sync_dir()
+        with QLOCK:
+            for m in (QMETA, UNDO.get("meta") or {}):  # the list stays, now not saved anywhere
+                if m.get("file") == fname:      # (and Undo must not make it "saved" again)
+                    m.update(file=None, dirty=True)
+        qsave()
+        c.msg = f"Deleted {os.path.splitext(fname)[0]}"
+        return c
+
+    def op_load(fname=None, lpath=None, play=False):
+        """Replace the list with a saved playlist (fname) or one in the library (lpath). It does
+        not start unless play: whatever was playing stops, and Play starts the new list."""
+        c = Edit(-1)
+        try:
+            if fname is not None:
+                p = pl_file(fname)
+                if not p:
+                    c.err = "no such playlist"
+                    return c
+                name, base = os.path.splitext(fname)[0], ""       # entries: from the music folder
+            else:
+                p = safe_path(lpath) if isinstance(lpath, str) else None
+                if not p or os.path.splitext(p)[1].lower() not in PL_EXTS or not os.path.isfile(p):
+                    c.err = "no such playlist in the library"
+                    return c
+                name = os.path.splitext(os.path.basename(p))[0]
+                base = os.path.dirname(os.path.relpath(p, ROOT_REAL))   # entries: from its folder
+            rels, skipped, unread = pl_parse(pl_read(p), base)
+        except (OSError, ValueError) as e:
+            c.err = f"could not read the playlist: {getattr(e, 'strerror', None) or e}"
+            return c
+        new = make_entries(rels)
+        skipped += len(rels) - len(new)
+        not_read = ""                           # why reading stopped early, if it did
+        if unread:
+            not_read = (f"the last {plural(unread, 'entry')} not read: "
+                        + (f"the queue holds {MAXQ} at most" if len(rels) >= MAXQ
+                           else f"reading stops after {2 * MAXQ} entries"))
+        if not new:
+            c.err = (f"nothing in {name} can be played here"
+                     + (f" ({plural(skipped, 'entry')} skipped" + ("; " + not_read if not_read else "") + ")"
+                        if skipped else ""))
+            return c
+
+        def fn(c):
+            give_ids(new)
+            QUEUE[:] = new
+            c.replace, c.play, c.dirty = True, bool(play), False
+            QMETA.update(file=fname, label=name, dirty=False)
+            new_order(None)                     # a fresh shuffle, if shuffle is on
+            if not play:
+                c.start = first_index()
+            c.msg = (f"Loaded {name}: {plural(len(new), 'track')}"
+                     + (f"; {skipped} skipped (outside the library, streams or missing)" if skipped else "")
+                     + ("; " + not_read if not_read else ""))
+        return edit(fn, undo="load")
+
+    def op_mode(shuffle, repeat):
+        def fn(c):
+            c.dirty = False                     # a way of playing the list, not a change to it
+            changed = False
+            if shuffle is not None and shuffle != PLAY["shuffle"]:
+                PLAY["shuffle"] = shuffle       # a fresh order each time it is turned on; off
+                new_order(QUEUE[c.cur] if c.cur >= 0 else None)   # goes on in list order
+                changed = True
+            if repeat is not None and repeat != PLAY["repeat"]:
+                PLAY["repeat"] = repeat
+                changed = True
+            c.msg = f"shuffle {PLAY['shuffle']}, repeat {PLAY['repeat']}"
+            return None if changed else False
+        return edit(fn)
 
     class H(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -1631,7 +2765,11 @@ def run_web(root):
             elif u.path == "/api/browse":
                 self._browse(qs.get("path", [""])[0])
             elif u.path == "/api/status":
-                self._status()
+                self._status(qs.get("rev", [""])[0])
+            elif u.path == "/api/playlists":
+                with QLOCK:
+                    cur = {"file": QMETA["file"], "label": QMETA["label"]}
+                self._json({**pl_list(), "current": cur})
             elif u.path == "/api/library":
                 with QLOCK:
                     items = [{"dir": k, "artist": v["artist"], "album": v["album"],
@@ -1683,7 +2821,7 @@ def run_web(root):
                 self._json({"error": "request too large"}, 413); return
             try:
                 body = json.loads(self.rfile.read(n) or b"{}")
-            except ValueError:
+            except (ValueError, RecursionError):    # RecursionError: JSON nested too deep
                 self._json({"error": "bad json"}, 400); return
             if not isinstance(body, dict):
                 self._json({"error": "bad request"}, 400); return
@@ -1692,13 +2830,17 @@ def run_web(root):
                     tracks, idx = body.get("tracks", []), int(body.get("index", 0))
                     if not isinstance(tracks, list) or idx < 0:
                         self._json({"error": "bad request"}, 400); return
-                    q = build_queue(tracks)
+                    q, token = build_queue(tracks, idx)
                     if not q:
                         self._json({"error": "no playable tracks"}, 400); return
                     play_index(min(idx, len(q) - 1))
-                    self._json({"ok": "OK", "queue": q})
+                    self._json({"ok": "OK", "queue": q, **({"undo": token} if token else {})})
                 elif self.path == "/api/control":
                     self._control(body)
+                elif self.path == "/api/edit":
+                    self._edit(body)
+                elif self.path == "/api/playlist":
+                    self._playlist(body)
                 elif self.path == "/api/output":
                     self._output(body.get("out"))
                 elif self.path == "/api/mode" and not PA_MODE:
@@ -1766,16 +2908,25 @@ def run_web(root):
         def _control(self, body):
             global QIDX
             cmd, val = body.get("cmd"), body.get("val")
+            if cmd in ("next", "prev", "jump"):
+                catch_up()                      # Next means after the track really playing
             with QLOCK:
                 i, n = QIDX, len(QUEUE)
                 pend = pending()                # a pick is loading: the old track still plays
+                cur = i if i >= 0 else pend     # Next / Previous follow the play order, and go
+                wrap = PLAY["repeat"] != "off"  # round with either Repeat
+                nxt, prv, first = order_next(cur, wrap), order_prev(cur, wrap), first_index()
+                jid = body.get("id")            # jump by entry id: an index can be stale
+                jump = (next((k for k, t in enumerate(QUEUE) if t["id"] == jid), -1)
+                        if cmd == "jump" and jid is not None else None)
             if cmd == "pause":
                 self._json({"ok": R().pause()})
             elif cmd == "resume":
                 if pend >= 0:
                     self._json({"ok": R().play()})      # unpause; the pick starts when it is loaded
-                elif i < 0 and n and OUT["mode"] == "local":
-                    pi, prel = LOCAL.get("paused_at") or (0, 0)   # after a NAS outage: same spot
+                elif i < 0 and n and (OUT["mode"] == "local" or LOCAL.get("paused_at")):
+                    # after a NAS outage: the same spot; after Play next / Load: where they put it
+                    pi, prel = LOCAL.get("paused_at") or (first, 0)
                     LOCAL["warn"] = ""
                     play_index(min(pi, n - 1), start=max(0, prel - 1)); self._json({"ok": "OK"})
                 else:
@@ -1790,10 +2941,8 @@ def run_web(root):
                 qsave()
                 self._json({"ok": res})
             elif cmd == "next":
-                if pend >= 0:
-                    i = pend                    # next after the track that is loading
-                if 0 <= i and i + 1 < n:
-                    play_index(i + 1); self._json({"ok": "OK"})
+                if nxt >= 0:                    # (after the track that is loading, if one is)
+                    play_index(nxt); self._json({"ok": "OK"})
                 else:
                     self._json({"error": "end of queue"}, 400)
             elif cmd == "prev":
@@ -1802,13 +2951,15 @@ def run_web(root):
                 except OSError:
                     rel = 0
                 if pend >= 0:
-                    play_index(max(pend - 1, 0)); self._json({"ok": "OK"})
-                elif rel > 5 or i <= 0:
+                    play_index(prv if prv >= 0 else pend); self._json({"ok": "OK"})
+                elif rel > 5 or prv < 0:
                     R().seek(0); self._json({"ok": "OK"})   # restart current track
                 else:
-                    play_index(i - 1); self._json({"ok": "OK"})
+                    play_index(prv); self._json({"ok": "OK"})
             elif cmd == "seek":
-                self._json({"ok": R().seek(int(val))})
+                res = R().seek(int(val))
+                W["last_rel"] = int(val)        # (catch_up() judges "near the end" from it)
+                self._json({"ok": res})
             elif cmd == "vol":
                 if OUT["mode"] == "local":
                     self._json({"error": "Volume is on your amplifier: Pure Audio keeps the "
@@ -1816,15 +2967,91 @@ def run_web(root):
                 else:
                     self._json({"ok": api(f"setPlayerCmd:vol:{max(0, min(100, int(val)))}")})
             elif cmd == "jump":
-                play_index(int(val)); self._json({"ok": "OK"})
+                if jump == -1:
+                    self._json({"error": "that track is no longer in the queue"}, 400)
+                else:
+                    play_index(int(val) if jump is None else jump); self._json({"ok": "OK"})
             else:
                 self._json({"error": "unknown cmd"}, 400)
+
+        def _edit(self, body):
+            op = body.get("op")
+            ids = body.get("ids")
+            if op == "next" and ids is not None:      # rows already in the list
+                if (not isinstance(ids, list) or not ids or len(ids) > MAXQ
+                        or not all(type(x) is int for x in ids)):
+                    self._json({"error": "bad request"}, 400); return
+                c = op_play_next(ids)
+            elif op in ("add", "next"):
+                tracks = body.get("tracks")
+                if not isinstance(tracks, list) or not tracks:
+                    self._json({"error": "bad request"}, 400); return
+                c = op_add(tracks, op == "next")
+            elif op == "remove":
+                if (not isinstance(ids, list) or not ids or len(ids) > MAXQ
+                        or not all(type(x) is int for x in ids)):
+                    self._json({"error": "bad request"}, 400); return
+                c = op_remove(ids)
+            elif op == "move":
+                tid, by = body.get("id"), body.get("by")
+                if type(tid) is not int or by not in (-1, 1):
+                    self._json({"error": "bad request"}, 400); return
+                c = op_move(tid, by)
+            elif op == "clear":
+                c = op_clear()
+            elif op == "randomize":
+                c = op_randomize()
+            elif op == "sort":
+                if body.get("by") not in ("artist", "album", "track", "title", "reverse"):
+                    self._json({"error": "bad request"}, 400); return
+                c = op_sort(body["by"])
+            elif op == "dedupe":
+                c = op_dedupe()
+            elif op == "missing":
+                c = op_missing()
+            elif op == "undo":
+                if not isinstance(body.get("token"), str):
+                    self._json({"error": "bad request"}, 400); return
+                c = op_undo(body["token"])
+            elif op == "mode":
+                sh, rp = body.get("shuffle"), body.get("repeat")
+                if sh not in (None, "off", "tracks", "albums") or rp not in (None, "off", "all", "one"):
+                    self._json({"error": "bad request"}, 400); return
+                c = op_mode(sh, rp)
+            else:
+                self._json({"error": "unknown op"}, 400); return
+            if c.err:
+                self._json({"error": c.err}, 400)
+            else:
+                self._json({"ok": c.msg, **({"undo": c.undo} if c.undo else {})})
+
+        def _playlist(self, body):
+            op = body.get("op")
+            if op == "save":
+                if body.get("name") is not None and not isinstance(body.get("name"), str):
+                    self._json({"error": "bad request"}, 400); return
+                c = op_save(body.get("name"), body.get("overwrite") is True)
+            elif op == "rename":
+                c = op_rename(body.get("file"), body.get("to"))
+            elif op == "delete":
+                c = op_delete(body.get("file"))
+            elif op == "load":
+                if (body.get("file") is None) == (body.get("path") is None):
+                    self._json({"error": "bad request"}, 400); return
+                c = op_load(body.get("file"), body.get("path"), body.get("play") is True)
+            else:
+                self._json({"error": "unknown op"}, 400); return
+            if c.err:
+                self._json({"error": c.err, **({"exists": True} if getattr(c, "exists", False) else {})},
+                           409 if getattr(c, "exists", False) else 400)
+            else:
+                self._json({"ok": c.msg, **({"undo": c.undo} if c.undo else {})})
 
         def _browse(self, rel):
             p = safe_path(rel)  # parse_qs already decoded once — a 2nd unquote eats gvfs literal %NN
             if not p or not os.path.isdir(p):
                 self._json({"error": "not a directory"}, 404); return
-            dirs, files = [], []
+            dirs, files, pls = [], [], []
             try:
                 entries = sorted(os.scandir(p), key=lambda e: e.name.lower())
             except OSError as e:
@@ -1841,6 +3068,8 @@ def run_web(root):
                     dirs.append({"name": pretty_name(e.name), "path": childrel})
                 elif os.path.splitext(e.name)[1].lower() in AUDIO_EXTS:
                     files.append({"name": e.name, "path": childrel, **read_tags(e.path)})
+                elif os.path.splitext(e.name)[1].lower() in PL_EXTS:
+                    pls.append({"name": os.path.splitext(e.name)[0], "path": childrel})
             files.sort(key=lambda f: (int(re.match(r"\d+", f.get("tracknumber", "")
                                                    or "9999").group()), f["name"].lower()))
             if not files:
@@ -1859,18 +3088,26 @@ def run_web(root):
                             files.append({"name": f"{d['name']} · {e.name}",
                                           "path": os.path.join(d["path"], e.name),
                                           **read_tags(e.path)})
-            self._json({"path": relbase, "dirs": dirs, "files": files})
+            self._json({"path": relbase, "dirs": dirs, "files": files, "playlists": pls})
 
-        def _status(self):
+        def _status(self, rev=""):
             # LinkPlay reports missing fields as the literal string "unknow"
             norm = lambda v: "" if str(v).lower() in ("unknow", "unknown", "none") else v
             with QLOCK:
                 q, i = list(QUEUE), QIDX
                 pend = pending()
-            out = {"queue": q, "qindex": i, "status": "stop", "curpos": 0, "totlen": 0,
+                cur = i if i >= 0 else pend
+                extra = {"rev": f"{EPOCH}-{QMETA['rev']}", "shuffle": PLAY["shuffle"],
+                         "repeat": PLAY["repeat"], "upnext": next_index(cur) if cur >= 0 else -1,
+                         "plname": QMETA["label"], "plsaved": bool(QMETA["file"]),
+                         "pldirty": QMETA["dirty"]}
+                seq = list(play_seq())
+            out = {"queue": q, "seq": seq, "qindex": i, "status": "stop", "curpos": 0, "totlen": 0,
                    "vol": 0, "mute": False, "title": "", "artist": "", "album": "",
                    "sampleRate": "", "bitDepth": "", "bitRate": "",
-                   "output": OUT["mode"], "outputs": outputs(), "pamode": PA_MODE}
+                   "output": OUT["mode"], "outputs": outputs(), "pamode": PA_MODE, **extra}
+            if rev == extra["rev"]:
+                del out["queue"], out["seq"]    # the page has this revision of the list already
             if pend >= 0:
                 out["pending"] = pend           # the page shows "Loading <title>"
             if OUT["mode"] == "local":
@@ -1883,8 +3120,8 @@ def run_web(root):
                                  "PAUSED_PLAYBACK": "pause"}.get(tstate, "stop")
                 out["curpos"] = pos["rel"] * 1000
                 out["totlen"] = pos["dur"] * 1000
-                j = our_index(pos["uri"])
-                if j >= 0:
+                j = our_index(pos["uri"], prefer=(i,))
+                if 0 <= j < len(q):             # (q: the list as read above; an edit may follow)
                     out["qindex"] = j
                     t = q[j]
                     out["title"], out["artist"] = t["title"], t.get("artist", "")
@@ -1935,7 +3172,9 @@ def run_web(root):
                 out["warn"] = f"player: {e}"; return
             out["status"] = {"PLAYING": "play", "PAUSED_PLAYBACK": "pause"}.get(tstate, "stop")
             out["curpos"], out["totlen"] = pos["rel"] * 1000, pos["dur"] * 1000
-            j = our_index(pos["uri"])
+            j = our_index(pos["uri"], prefer=(out["qindex"],))
+            if not j < len(q):
+                j = -1                          # (q: the list as read above; an edit may follow)
             if j >= 0:
                 t = q[j]
                 out["qindex"] = j
@@ -2203,7 +3442,7 @@ header h1 b { color:var(--acc); }
 #desk, #rb, #off { font-size:12px; padding:4px 10px; display:none; }
 main { flex:1; display:flex; min-height:0; }
 #browser { flex:3; overflow-y:auto; padding:10px 14px; }
-#sidebar { flex:2; display:flex; flex-direction:column; min-height:0;
+#sidebar { flex:2; display:flex; flex-direction:column; min-height:0; min-width:0;
            border-left:1px solid var(--line); background:var(--panel); }
 #npbig { padding:14px 14px 12px; border-bottom:1px solid var(--line); }
 #bigart { width:100%; aspect-ratio:1/1; object-fit:cover; border-radius:10px;
@@ -2212,7 +3451,7 @@ main { flex:1; display:flex; min-height:0; }
           text-overflow:ellipsis; white-space:nowrap; }
 #npbigA { color:var(--dim); font-size:13px; overflow:hidden; text-overflow:ellipsis;
           white-space:nowrap; }
-#queuewrap { flex:1; overflow-y:auto; padding:10px 14px; }
+#queuewrap { flex:1; overflow-y:auto; padding:0 14px 10px; }
 #albhead { display:flex; align-items:center; gap:12px; margin:4px 0 12px; }
 #albhead a { color:var(--acc2); cursor:pointer; font-size:13px; text-decoration:none; }
 #albhead a:hover { text-decoration:underline; }
@@ -2264,6 +3503,16 @@ button:disabled { opacity:.4; cursor:default; }
          white-space:nowrap; }
 #btns { display:flex; gap:6px; }
 #btns button { font-size:16px; width:42px; padding:6px 0; }
+#btns .mode { color:var(--dim); position:relative; display:inline-flex; align-items:center;
+             justify-content:center; }
+#btns .mode svg { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:2;
+                  stroke-linecap:round; stroke-linejoin:round; }
+#btns .mode.on { color:var(--acc2); border-color:var(--acc); }
+#btns .mode .badge { position:absolute; right:3px; bottom:2px; font-size:9px; font-weight:700;
+                     line-height:1; }
+.brk { display:none; }
+.grp { display:contents; }
+.grp[hidden] { display:none; }
 #seekwrap { flex:1; display:flex; align-items:center; gap:8px; min-width:120px; }
 #seekwrap span { font-size:12px; color:var(--dim); font-variant-numeric:tabular-nums; }
 input[type=range] { accent-color:var(--acc); width:100%; }
@@ -2273,6 +3522,64 @@ input[type=range] { accent-color:var(--acc); width:100%; }
 #toast { position:fixed; right:16px; bottom:88px; background:var(--panel2);
          border:1px solid var(--acc); border-radius:8px; padding:10px 14px;
          font-size:13px; max-width:340px; display:none; z-index:9; }
+#toast .undo { margin-left:12px; padding:3px 12px; border-color:var(--acc); color:var(--acc2);
+               font-weight:600; }
+:focus-visible { outline:2px solid var(--acc2); outline-offset:1px; }
+/* the queue panel: its header stays in view while the list scrolls */
+#qhead { position:sticky; top:0; z-index:2; display:flex; align-items:center; gap:8px;
+         padding:10px 0 6px; background:var(--panel); }
+#qhead h2 { margin:0; flex-shrink:0; }
+#qname { font-size:13px; font-weight:600; min-width:0; overflow:hidden; text-overflow:ellipsis;
+         white-space:nowrap; }
+#qdirty { color:var(--acc2); flex-shrink:0; }
+#qmeta { margin-left:auto; font-size:12px; color:var(--dim); white-space:nowrap; flex-shrink:0;
+         font-variant-numeric:tabular-nums; }
+.ib { background:none; border:1px solid transparent; color:var(--dim); font-size:17px; line-height:1;
+      padding:5px 8px; flex-shrink:0; }
+.ib:hover { color:var(--acc2); border-color:var(--line); }
+#qselbar { margin-left:auto; display:flex; gap:6px; flex-shrink:0; }
+#qselbar button { padding:4px 10px; font-size:12px; }
+#qselbar[hidden], #qmeta[hidden] { display:none; }
+.qrow .qa { color:var(--dim); font-size:12px; }
+.qrow .qm { background:none; border:none; color:var(--dim); width:30px; padding:2px 0; font-size:18px;
+            line-height:1; flex-shrink:0; }
+.qrow .qm:hover { color:var(--acc2); background:var(--panel); }
+.qrow.upnext { box-shadow:inset 2px 0 0 var(--dim); }
+.qrow.loading .ico { color:var(--acc2); }
+.qrow.sel { background:var(--panel2); }
+/* menus: a drop-down on a desktop, a sheet from the bottom on a phone */
+.menu { position:fixed; z-index:20; min-width:210px; max-width:calc(100vw - 16px);
+        max-height:calc(100vh - 16px); overflow-y:auto; background:var(--panel2);
+        border:1px solid var(--line); border-radius:8px; padding:4px;
+        box-shadow:0 12px 32px rgba(0,0,0,.55); }
+.menu button { display:block; width:100%; text-align:left; background:none; border:none;
+               border-radius:5px; padding:8px 12px; font-size:14px; }
+.menu button:hover:not(:disabled) { background:var(--panel); color:var(--acc2); }
+.menu .sub button { padding-left:28px; font-size:13px; }
+.menu hr { border:none; border-top:1px solid var(--line); margin:4px 2px; }
+.menu .mhead { padding:6px 12px 4px; font-size:12px; color:var(--dim); white-space:nowrap;
+               overflow:hidden; text-overflow:ellipsis; }
+#scrim { position:fixed; inset:0; z-index:19; }
+#dlg { position:fixed; inset:0; z-index:30; background:rgba(0,0,0,.55); display:flex;
+       align-items:center; justify-content:center; padding:16px; }
+.menu[hidden], #scrim[hidden], #dlg[hidden] { display:none; }
+.dlgbox { background:var(--panel); border:1px solid var(--line); border-radius:10px;
+          width:min(520px, 100%); max-height:min(80vh, 640px); display:flex; flex-direction:column;
+          box-shadow:0 20px 60px rgba(0,0,0,.6); }
+.dlghead { display:flex; align-items:center; gap:8px; padding:8px 8px 8px 16px;
+           border-bottom:1px solid var(--line); }
+.dlghead h3 { font-size:15px; flex:1; }
+#dlgBody { overflow-y:auto; padding:4px 12px 14px; }
+#dlgBody .lbl { font-size:12px; text-transform:uppercase; letter-spacing:1px; color:var(--dim);
+                margin:14px 4px 4px; }
+#dlgBody .note { font-size:13px; color:var(--dim); margin:10px 4px 0; }
+.plrow { display:flex; align-items:center; gap:8px; padding:7px 4px;
+         border-bottom:1px solid var(--line); }
+.plrow .nm { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.plrow .sub { color:var(--dim); font-size:12px; max-width:40%; overflow:hidden;
+              text-overflow:ellipsis; white-space:nowrap; }
+.plrow.cur .nm { color:var(--acc2); }
+.plrow button { padding:5px 10px; flex-shrink:0; }
 @media (max-width:800px) {
   main { flex-direction:column; }
   #sidebar { border-left:none; border-top:1px solid var(--line); max-height:45%; }
@@ -2293,7 +3600,25 @@ input[type=range] { accent-color:var(--acc); width:100%; }
   .outl { max-width:60vw; }
   #transport { flex-wrap:wrap; row-gap:6px; padding:8px 12px; gap:10px; }
   #np { flex:1; width:auto; }
-  #seekwrap { flex-basis:100%; order:5; }
+  /* second row: shuffle, the seek bar, repeat */
+  #btns { display:contents; }
+  .brk { display:block; flex-basis:100%; height:0; margin-top:-6px; order:5; }
+  #shuf { order:5; } #seekwrap { order:6; flex:1 1 0; min-width:0; } #rep { order:7; }
+  #toast { left:12px; right:12px; bottom:116px; max-width:none; }
+  .menu { left:0 !important; right:0; top:auto !important; bottom:0; width:100%; max-width:none;
+          max-height:90vh; border-radius:12px 12px 0 0; padding:6px 6px 10px; }
+  .menu button { padding:12px 14px; font-size:15px; }
+  .menu .sub button { padding-left:32px; font-size:14px; }
+  #scrim { background:rgba(0,0,0,.45); }
+  #dlg { align-items:flex-end; padding:0; }
+  .dlgbox { width:100%; max-height:85vh; border-radius:12px 12px 0 0; }
+  .plrow button { padding:7px 12px; }
+  /* with a queue, the big now-playing block only repeats the transport bar below (title, artist,
+     cover; tap the cover there for the big view): the queue gets its room */
+  #sidebar.hasq #npbig { display:none; }
+  /* finger-sized: a tap that misses a row's ⋮ lands on the row, and that plays it */
+  .qrow .qm { width:42px; height:36px; margin:-7px -8px -7px 0; font-size:20px; }
+  .ib { min-width:42px; min-height:36px; }
 }
 </style></head><body>
 <header><h1><b>Pure</b> Audio</h1>
@@ -2315,11 +3640,18 @@ input[type=range] { accent-color:var(--acc); width:100%; }
     <div id="view-folders">
       <div id="crumbs"></div>
       <div id="actions">
-        <button class="pri" id="playFolder">&#9654; Play folder</button>
-        <button id="playSel" disabled>&#9654; Play selected</button>
-        <button id="selAll">Select all</button>
-        <button id="selNone">Clear</button>
-        <button id="refresh" title="Read this folder again, for files just added on the NAS">&#8635; Refresh</button>
+        <span class="grp" id="actFolder">
+          <button class="pri" id="playFolder">&#9654; Play folder</button>
+          <button id="addFolder" title="Add this folder's tracks to the end of the queue">+ Add folder</button>
+          <button id="selAll">Select all</button>
+          <button id="refresh" title="Read this folder again, for files just added on the NAS">&#8635; Refresh</button>
+        </span>
+        <span class="grp" id="actSel" hidden>
+          <button class="pri" id="playSel" title="Replace the queue with the selected tracks and play them">&#9654; Play now</button>
+          <button id="nextSel" title="Play the selected tracks after the one playing">Play next</button>
+          <button id="addSel" title="Add the selected tracks to the end of the queue">+ Add to playlist</button>
+          <button id="selNone" title="Clear the selection">&#10005; <span id="selN">0</span> selected</button>
+        </span>
       </div>
       <div id="list"></div>
     </div>
@@ -2337,7 +3669,14 @@ input[type=range] { accent-color:var(--acc); width:100%; }
       <img id="bigart" alt="">
       <div style="min-width:0"><div id="npbigT">&mdash;</div><div id="npbigA"></div></div>
     </div>
-    <div id="queuewrap"><h2>Queue</h2><div id="queue" class="empty">nothing queued</div></div>
+    <div id="queuewrap">
+      <div id="qhead"><h2>Queue</h2><span id="qname"></span><span id="qdirty" title="changes not saved" hidden>&bull;</span>
+        <span id="qmeta"></span>
+        <span id="qselbar" hidden><button id="qselRm" disabled>Remove</button><button id="qselDone">Done</button></span>
+        <button id="qmenuB" class="ib" title="Playlist" aria-label="Playlist menu" aria-haspopup="menu"
+                aria-expanded="false">&#9776;</button></div>
+      <div id="queue" class="empty">nothing queued</div>
+    </div>
   </div>
 </main>
 <div id="transport">
@@ -2347,6 +3686,11 @@ input[type=range] { accent-color:var(--acc); width:100%; }
     <button id="prev">&#9198;</button>
     <button id="playpause">&#9654;</button>
     <button id="next">&#9197;</button>
+    <span class="brk"></span>
+    <button id="shuf" class="mode" title="Shuffle: off" aria-label="Shuffle: off" aria-pressed="false"><svg
+      viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4l8 10h4M3 17h4l2.4-3M12.6 10 15 7h4M17 4l3 3-3 3M17 14l3 3-3 3"/></svg><span class="badge"></span></button>
+    <button id="rep" class="mode" title="Repeat: off" aria-label="Repeat: off" aria-pressed="false"><svg
+      viewBox="0 0 24 24" aria-hidden="true"><path d="M17 2l3 3-3 3M4 11V9a4 4 0 0 1 4-4h12M7 22l-3-3 3-3M20 13v2a4 4 0 0 1-4 4H4"/></svg><span class="badge"></span></button>
   </div>
   <div id="seekwrap">
     <span id="tcur">0:00</span>
@@ -2355,7 +3699,12 @@ input[type=range] { accent-color:var(--acc); width:100%; }
   </div>
   <div id="volwrap"><span>&#128266;</span><input type="range" id="vol" min="0" max="100"></div>
 </div>
-<div id="toast"></div>
+<div id="scrim" hidden></div>
+<div id="menu" class="menu" role="menu" hidden></div>
+<div id="dlg" hidden><div class="dlgbox" role="dialog" aria-modal="true" aria-labelledby="dlgT">
+  <div class="dlghead"><h3 id="dlgT"></h3><button id="dlgX" class="ib" title="Close" aria-label="Close">&#10005;</button></div>
+  <div id="dlgBody"></div></div></div>
+<div id="toast" role="status" aria-live="polite"></div>
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
@@ -2374,10 +3723,17 @@ const api = (p, opt) => fetch(p, opt).then(r => r.json());
 const post = (p, body) => api(p, {method:"POST", headers:{"Content-Type":"application/json"},
                                   body:JSON.stringify(body)});
 let toastT = 0;
-function toast(msg) {
+function toast(msg, undo) {             // undo: a token; the toast then offers Undo for a while
   const t = $("toast");
-  t.textContent = msg; t.style.display = "block";
-  clearTimeout(toastT); toastT = setTimeout(() => t.style.display = "none", 5000);
+  t.textContent = msg;
+  if (undo) {
+    const b = document.createElement("button");
+    b.className = "undo"; b.textContent = "Undo";
+    b.onclick = () => { t.style.display = "none"; edit({op: "undo", token: undo}); };
+    t.append(b);
+  }
+  t.style.display = "block";
+  clearTimeout(toastT); toastT = setTimeout(() => t.style.display = "none", undo ? 10000 : 5000);
 }
 const control = (cmd, val) => post("/api/control", {cmd, val})
   .then(d => { if (d.error) toast(d.error); poll(); });
@@ -2482,6 +3838,10 @@ function browse(path) {
     for (const dir of d.dirs)
       html += '<div class="row dir" data-p="' + esc(dir.path) + '">' +
               '<span class="ico">&#128193;</span><span class="nm">' + esc(dir.name) + "</span></div>";
+    for (const pl of d.playlists || [])         // .m3u / .m3u8 files: play or load them
+      html += '<div class="row pls" tabindex="0" data-p="' + esc(pl.path) + '" data-n="' + esc(pl.name) +
+              '"><span class="ico">&#9776;</span><span class="nm">' + esc(pl.name) +
+              '</span><span class="sub">playlist</span></div>';
     d.files.forEach((f, i) => {
       const q = f.bits && f.rate ? f.bits + "/" + (f.rate/1000) : "";
       html += '<div class="row trk" data-i="' + i + '"><input type="checkbox" data-i="' + i + '">' +
@@ -2491,32 +3851,51 @@ function browse(path) {
     });
     $("list").innerHTML = html || '<div class="empty">empty folder</div>';
     $("list").querySelectorAll(".dir").forEach(el => el.onclick = () => browse(el.dataset.p));
+    $("list").querySelectorAll(".pls").forEach(r => {
+      r.onclick = () => openMenu(r, [
+        {label: "▶ Play " + r.dataset.n, fn: () => plPost({op: "load", path: r.dataset.p, play: true})},
+        {label: "Load (replaces the queue)", fn: () => plPost({op: "load", path: r.dataset.p})}]);
+      r.onkeydown = e => { if (e.key === "Enter") r.click(); };
+    });
     $("list").querySelectorAll(".trk").forEach(el => el.onclick = e => {
       if (e.target.type === "checkbox") {
         e.target.checked ? sel.add(+e.target.dataset.i) : sel.delete(+e.target.dataset.i);
-        $("playSel").disabled = !sel.size;
+        selChanged();
       } else playQueue(files.map(f => f.path), +el.dataset.i);
     });
-    $("playFolder").disabled = !d.files.length;
-    $("playSel").disabled = true;
+    $("playFolder").disabled = $("addFolder").disabled = !d.files.length;
+    selChanged();
     return true;
   }).catch(() => false);
 }
 
 function playQueue(tracks, index) {
   if (!tracks.length) return;
-  post("/api/queue", {tracks, index}).then(d => { if (d.error) toast(d.error); poll(); });
+  post("/api/queue", {tracks, index}).then(d => {
+    if (d.error) toast(d.error);
+    else if (d.undo) toast("The list you had is replaced", d.undo);
+    poll();
+  });
 }
 
+// with tracks ticked, the buttons are about them: play now (replace), play next, add
+const selected = () => [...sel].sort((a,b) => a-b).map(i => files[i].path);
+function selChanged() {
+  $("actFolder").hidden = sel.size > 0; $("actSel").hidden = !sel.size; $("selN").textContent = sel.size;
+}
+function clearSel() {
+  sel.clear(); $("list").querySelectorAll("input").forEach(c => c.checked = false); selChanged();
+}
 $("playFolder").onclick = () => playQueue(files.map(f => f.path), 0);
-$("playSel").onclick = () => playQueue([...sel].sort((a,b) => a-b).map(i => files[i].path), 0);
+$("addFolder").onclick = () => { if (files.length) edit({op: "add", tracks: files.map(f => f.path)}); };
+$("playSel").onclick = () => playQueue(selected(), 0);
+$("nextSel").onclick = () => edit({op: "next", tracks: selected()}).then(r => { if (r.ok) clearSel(); });
+$("addSel").onclick = () => edit({op: "add", tracks: selected()}).then(r => { if (r.ok) clearSel(); });
 $("selAll").onclick = () => { files.forEach((f,i) => sel.add(i));
   $("list").querySelectorAll("input").forEach(c => c.checked = true);
-  $("playSel").disabled = !sel.size; };
+  selChanged(); };
 $("refresh").onclick = () => browse(cwd).then(ok => toast(ok ? "folder read again" : "could not read the folder"));
-$("selNone").onclick = () => { sel.clear();
-  $("list").querySelectorAll("input").forEach(c => c.checked = false);
-  $("playSel").disabled = true; };
+$("selNone").onclick = clearSel;
 $("prev").onclick = () => control("prev");
 $("next").onclick = () => control("next");
 $("playpause").onclick = () =>
@@ -2528,17 +3907,286 @@ $("seek").onchange = () => { seeking = false;
 $("vol").oninput = () => { volHold = Date.now(); };
 $("vol").onchange = () => { volHold = Date.now(); control("vol", +$("vol").value); };
 
-function renderQueue(q, cur) {
-  if (!q.length) { $("queue").innerHTML = ""; $("queue").className = "empty";
-                   $("queue").textContent = "nothing queued"; return; }
-  $("queue").className = "";
-  $("queue").innerHTML = q.map((t, i) =>
-    '<div class="row' + (i === cur ? " current" : "") + '" data-i="' + i + '">' +
-    '<span class="ico">' + (i === cur ? "&#9654;" : (i+1)) + '</span><span class="nm">' +
-    esc(t.title) + '</span><span class="sub">' + (t.duration ? fmt(t.duration) : "") +
-    "</span></div>").join("");
-  $("queue").querySelectorAll(".row").forEach(el =>
-    el.onclick = () => control("jump", +el.dataset.i));
+// ---- the queue panel: the list (the playlist), its menu, row menus, the playlists dialog
+let Q = [], qrev = "", qkey = "", qsel = null;     // qsel: ids of the rows picked in "Select rows"
+const plural = (n, w) => n + " " + w + (n === 1 ? "" : "s");
+const fmtH = s => { s = Math.max(0, Math.round(s)); const h = Math.floor(s / 3600);
+  return h ? h + ":" + String(Math.floor(s % 3600 / 60)).padStart(2, "0") + ":" +
+             String(s % 60).padStart(2, "0") : fmt(s); };
+function edit(body, quiet) {            // quiet: no toast unless it failed or can be undone
+  return post("/api/edit", body).then(r => {
+    if (r.error) toast(r.error); else if (!quiet || r.undo) toast(r.ok, r.undo);
+    return poll().then(() => r);
+  }).catch(() => { toast("the player did not answer"); return {}; });
+}
+function plPost(body) {
+  return post("/api/playlist", body).then(r => {
+    if (r.error && !r.exists) toast(r.error); else if (r.ok) toast(r.ok, r.undo);
+    return poll().then(() => r);
+  }).catch(() => { toast("the player did not answer"); return {}; });
+}
+
+function drawQueue() {
+  const qe = $("queue");
+  const cur = st ? st.qindex : -1, up = st ? st.upnext : -1;
+  const pend = st && st.pending != null ? st.pending : -1;
+  if (!Q.length) { qe.className = "empty"; qe.textContent = "nothing queued"; return; }
+  const a = document.activeElement, row = a && qe.contains(a) ? a.closest(".qrow") : null;
+  const fid = row ? row.dataset.id : null, fm = a && a.classList.contains("qm");
+  qe.className = "";
+  qe.innerHTML = Q.map((t, i) => {
+    const on = qsel && qsel.has(t.id), nx = i === up && up !== cur;
+    return '<div class="row qrow' + (i === cur ? " current" : "") + (nx ? " upnext" : "") +
+      (i === pend ? " loading" : "") + (on ? " sel" : "") + '" data-i="' + i + '" data-id="' + t.id +
+      '" tabindex="0"' + (nx ? ' title="plays next"' : "") + ">" +
+      (qsel ? '<input type="checkbox" tabindex="-1"' + (on ? " checked" : "") + ">"
+            : '<span class="ico">' + (i === cur ? "&#9654;" : i === pend ? "&hellip;" : (i + 1)) + "</span>") +
+      '<span class="nm">' + esc(String(t.title || "")) +
+      (t.artist ? '<span class="qa"> &middot; ' + esc(String(t.artist)) + "</span>" : "") +
+      '</span><span class="sub">' + (t.duration ? fmt(t.duration) : "") + "</span>" +
+      (qsel ? "" : '<button class="qm" data-id="' + t.id + '" aria-label="More: ' +
+                   esc(String(t.title || "")) + '" aria-haspopup="menu">&#8942;</button>') + "</div>";
+  }).join("");
+  if (fid) {                            // keep keyboard focus on the same row across a redraw
+    const r = qe.querySelector('.qrow[data-id="' + fid + '"]');
+    if (r) ((fm && r.querySelector(".qm")) || r).focus({preventScroll: true});
+  }
+}
+function drawQHead(d) {
+  const n = Q.length, tot = Q.reduce((s, t) => s + (t.duration || 0), 0);
+  $("qmeta").textContent = n ? plural(n, "track") + " · " + fmtH(tot) : "";
+  $("qname").textContent = d.plname || "";
+  $("qname").title = d.plname ? (d.plsaved ? "saved playlist" : "not saved") : "";
+  $("qdirty").hidden = !(n && d.pldirty);
+  $("sidebar").classList.toggle("hasq", n > 0);
+}
+$("queue").onclick = e => {
+  const row = e.target.closest(".qrow");
+  if (!row) return;
+  const id = +row.dataset.id, m = e.target.closest(".qm");
+  if (qsel) {
+    qsel.has(id) ? qsel.delete(id) : qsel.add(id);
+    row.classList.toggle("sel", qsel.has(id));
+    row.querySelector("input").checked = qsel.has(id);
+    selCount();
+  } else if (m) rowMenu(id, m);
+  else post("/api/control", {cmd: "jump", id}).then(d => { if (d.error) toast(d.error); poll(); });
+};
+$("queue").onkeydown = e => {
+  if ((e.key === "Enter" || e.key === " ") && e.target.classList.contains("qrow")) {
+    e.preventDefault(); e.target.click();
+  }
+};
+function setQsel(s) {
+  qsel = s; $("qselbar").hidden = !s; $("qmeta").hidden = !!s;
+  selCount(); drawQueue(); qkey = "";
+}
+function selCount() {
+  if (!qsel) return;
+  $("qselRm").disabled = !qsel.size;
+  $("qselRm").textContent = "Remove " + qsel.size;
+}
+$("qselRm").onclick = () => { const ids = [...qsel]; setQsel(null); edit({op: "remove", ids}); };
+$("qselDone").onclick = () => setQsel(null);
+
+let menuFrom = null;
+function menuItem(it) {
+  if (it.head) {                        // what the menu is about (on a phone it covers the row)
+    const h = document.createElement("div");
+    h.className = "mhead"; h.textContent = it.head;
+    return h;
+  }
+  const b = document.createElement("button");
+  b.type = "button"; b.setAttribute("role", "menuitem"); b.textContent = it.label;
+  b.disabled = !!it.disabled;
+  if (it.sub) { b.setAttribute("aria-expanded", "false"); b.onclick = () => toggleSub(b, it); }
+  else b.onclick = () => { if (!it.keep) closeMenu(); it.fn(); };
+  return b;
+}
+function openMenu(from, items, focusLabel) {
+  closeMenu(true);
+  const m = $("menu");
+  m.replaceChildren(...items.map(it => it === "-" ? document.createElement("hr") : menuItem(it)));
+  m.hidden = false; $("scrim").hidden = false;
+  menuFrom = from; from.setAttribute("aria-expanded", "true");
+  placeMenu();
+  const bs = [...m.querySelectorAll("button:not(:disabled)")];
+  const f = bs.find(b => b.textContent === focusLabel) || bs[0];
+  if (f) f.focus();
+}
+function placeMenu() {                  // next to the button that opened it, all inside the window
+  const m = $("menu");                  // (a phone: a sheet at the bottom, placed by the CSS)
+  if (innerWidth <= 600 || !menuFrom) { m.style.left = m.style.top = ""; return; }
+  const r = menuFrom.getBoundingClientRect(), h = m.offsetHeight;
+  m.style.left = Math.max(8, Math.min(r.right - m.offsetWidth, innerWidth - m.offsetWidth - 8)) + "px";
+  let top = r.bottom + 4;
+  if (top + h > innerHeight - 8) top = r.top - h - 4;          // above it, if it does not fit below
+  m.style.top = Math.max(8, Math.min(top, innerHeight - 8 - h)) + "px";
+}
+function closeMenu(noFocus) {
+  if ($("menu").hidden) return;
+  $("menu").hidden = true; $("scrim").hidden = true;
+  if (menuFrom) {
+    menuFrom.setAttribute("aria-expanded", "false");
+    if (!noFocus && document.contains(menuFrom)) menuFrom.focus();
+    menuFrom = null;
+  }
+}
+function toggleSub(b, it) {
+  const box = b.nextElementSibling, open = !!box && box.classList.contains("sub");
+  b.setAttribute("aria-expanded", String(!open));
+  b.textContent = it.label.replace("▸", open ? "▸" : "▾");
+  if (open) { box.remove(); return; }
+  const d = document.createElement("div");
+  d.className = "sub";
+  d.append(...it.sub.map(menuItem));
+  b.after(d);
+  placeMenu();                          // taller now: keep it inside the window
+  d.lastElementChild.scrollIntoView({block: "nearest"});
+  d.querySelector("button").focus({preventScroll: true});
+}
+$("scrim").onclick = () => closeMenu();
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape") {
+    if (!$("menu").hidden) { closeMenu(); e.preventDefault(); }
+    else if (!$("dlg").hidden) { closeDlg(); e.preventDefault(); }
+  } else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && $("menu").contains(document.activeElement)) {
+    const bs = [...$("menu").querySelectorAll("button:not(:disabled)")], k = bs.indexOf(document.activeElement);
+    bs[(k + (e.key === "ArrowDown" ? 1 : bs.length - 1)) % bs.length].focus();
+    e.preventDefault();
+  }
+});
+
+$("qmenuB").onclick = () => {
+  const n = Q.length, sort = by => () => edit({op: "sort", by});
+  openMenu($("qmenuB"), [
+    {label: "Load…", fn: () => plDialog("load")},
+    {label: "Save", fn: plSave, disabled: !n},
+    {label: "Save as…", fn: plSaveAs, disabled: !n},
+    {label: "Rename…", fn: () => plDialog("rename")},
+    {label: "Delete…", fn: () => plDialog("delete")},
+    "-",
+    {label: "Select rows…", fn: () => setQsel(new Set()), disabled: !n},
+    {label: "Clear", fn: () => edit({op: "clear"}), disabled: !n},
+    {label: "Randomize", fn: () => edit({op: "randomize"}), disabled: n < 2},
+    {label: "Sort ▸", disabled: n < 2, sub: [
+      {label: "by artist", fn: sort("artist")}, {label: "by album", fn: sort("album")},
+      {label: "by track number", fn: sort("track")}, {label: "by title", fn: sort("title")},
+      {label: "reverse order", fn: sort("reverse")}]},
+    {label: "Remove duplicates", fn: () => edit({op: "dedupe"}), disabled: n < 2},
+    {label: "Remove missing", fn: () => edit({op: "missing"}), disabled: !n},
+  ]);
+};
+function rowMenu(id, from, focusLabel) {
+  const i = Q.findIndex(t => t.id === id), cur = st ? st.qindex : -1;
+  const move = by => () => edit({op: "move", id, by}, true).then(() => {
+    const b = $("queue").querySelector('.qm[data-id="' + id + '"]');   // the row was drawn again
+    if (b) b.closest(".qrow").scrollIntoView({block: "nearest"});
+    rowMenu(id, b || from, by < 0 ? "Move up" : "Move down");
+  });
+  const t = Q[i];
+  openMenu(from, [
+    ...(t ? [{head: t.title + (t.artist ? " · " + t.artist : "")}] : []),
+    {label: "Play next", fn: () => edit({op: "next", ids: [id]}), disabled: i < 0 || i === cur},
+    {label: "Move up", keep: true, fn: move(-1), disabled: i <= 0},
+    {label: "Move down", keep: true, fn: move(1), disabled: i < 0 || i >= Q.length - 1},
+    {label: "Remove", fn: () => edit({op: "remove", ids: [id]}), disabled: i < 0},
+  ], focusLabel);
+}
+
+const mk = (tag, cls, text) => { const e = document.createElement(tag);
+  if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+function mkBtn(label, fn, cls, title) {
+  const b = mk("button", cls, label); b.type = "button"; b.onclick = fn;
+  if (title) { b.title = title; b.setAttribute("aria-label", title); }
+  return b;
+}
+let dlgFrom = null;
+function openDlg(title) {
+  if ($("dlg").hidden) dlgFrom = document.activeElement;
+  $("dlgT").textContent = title;
+  $("dlgBody").replaceChildren(mk("div", "note", "…"));
+  $("dlg").hidden = false;
+  $("dlgX").focus();
+}
+function closeDlg() {
+  $("dlg").hidden = true;
+  if (dlgFrom && document.contains(dlgFrom)) dlgFrom.focus();
+  dlgFrom = null;
+}
+$("dlgX").onclick = closeDlg;
+$("dlg").onclick = e => { if (e.target === $("dlg")) closeDlg(); };
+function plDialog(mode) {
+  openDlg({load: "Load a playlist", rename: "Rename a playlist", delete: "Delete a playlist"}[mode]);
+  const body = $("dlgBody");
+  api("/api/playlists").then(d => {
+    body.replaceChildren();
+    const load = (what, name) => [
+      mkBtn("Load", () => { closeDlg(); plPost({op: "load", ...what}); }, "",
+            "Load " + name + " (replaces the queue)"),
+      mkBtn("▶", () => { closeDlg(); plPost({op: "load", play: true, ...what}); }, "pri",
+            "Load and play " + name)];
+    if (mode === "load")
+      body.append(mk("div", "note", (st && st.status !== "stop" ? "Load replaces the queue and stops " +
+        "the music; Play starts the new list. " : "Load replaces the queue. ") + "▶ loads and plays."));
+    body.append(mk("div", "lbl", "Saved playlists"));
+    if (!d.saved.length) body.append(mk("div", "note", "None yet: build a queue, then ☰ › Save as…"));
+    for (const p of d.saved) {
+      const row = mk("div", "plrow" + (d.current && d.current.file === p.file ? " cur" : ""));
+      row.append(mk("span", "nm", p.name), mk("span", "sub", p.tracks == null ? "" : plural(p.tracks, "track")));
+      if (mode === "load") row.append(...load({file: p.file}, p.name));
+      if (mode === "rename") row.append(mkBtn("Rename", () => {
+        const to = prompt("New name for " + p.name + ":", p.name);
+        if (to !== null && to.trim() && to.trim() !== p.name)
+          plPost({op: "rename", file: p.file, to}).then(() => plDialog("rename"));
+      }));
+      if (mode === "delete") row.append(mkBtn("Delete", () => {
+        if (confirm("Delete the playlist " + p.name + "? This cannot be undone."))
+          plPost({op: "delete", file: p.file}).then(() => plDialog("delete"));
+      }));
+      body.append(row);
+    }
+    if (mode === "load") {
+      body.append(mk("div", "lbl", "In your music library"));
+      if (!d.library.length)
+        body.append(mk("div", "note", d.scanning ? "the library is being scanned…" : "no .m3u or .m3u8 files found"));
+      for (const p of d.library) {
+        const row = mk("div", "plrow");
+        row.append(mk("span", "nm", p.name), mk("span", "sub", prettyC(p.where)), ...load({path: p.path}, p.name));
+        body.append(row);
+      }
+    }
+    const f = body.querySelector("button");
+    if (f) f.focus();
+  }).catch(() => body.replaceChildren(mk("div", "note", "could not read the playlists")));
+}
+const SHUF = {off: ["tracks", "Shuffle: off"], tracks: ["albums", "Shuffle: tracks"],
+              albums: ["off", "Shuffle: albums (each album in its own order)"]};
+const REP = {off: ["all", "Repeat: off"], all: ["one", "Repeat: all"], one: ["off", "Repeat: one"]};
+function drawModes(d) {
+  for (const [b, v, map, badge] of [[$("shuf"), d.shuffle || "off", SHUF, d.shuffle === "albums" ? "A" : ""],
+                                     [$("rep"), d.repeat || "off", REP, d.repeat === "one" ? "1" : ""]]) {
+    b.classList.toggle("on", v !== "off");
+    b.title = map[v][1]; b.setAttribute("aria-label", map[v][1]);
+    b.setAttribute("aria-pressed", String(v !== "off"));
+    b.querySelector(".badge").textContent = badge;
+  }
+}
+function setMode(what, map) {           // one press: the next state (off → … → off)
+  const v = map[(st && st[what]) || "off"][0];
+  if (st) { st[what] = v; drawModes(st); }
+  edit({op: "mode", [what]: v}, true).then(r => { if (r.ok) toast(map[v][1]); });
+}
+$("shuf").onclick = () => setMode("shuffle", SHUF);
+$("rep").onclick = () => setMode("repeat", REP);
+function plSave() { if (st && st.plsaved) plPost({op: "save"}); else plSaveAs(); }
+function plSaveAs() {
+  const name = prompt("Save the queue as:", (st && st.plname) || "");
+  if (name === null || !name.trim()) return;
+  plPost({op: "save", name}).then(r => {
+    if (r && r.exists && confirm("A playlist named " + name.trim() + " exists already. Replace it?"))
+      plPost({op: "save", name, overwrite: true});
+  });
 }
 
 let lastWarn = "", outKey = "";
@@ -2595,8 +4243,9 @@ function quality(d) {
 }
 
 function poll() {
-  api("/api/status").then(d => {
+  return api("/api/status?rev=" + encodeURIComponent(qrev)).then(d => {
     if (d.error) return;
+    if (d.queue) { Q = d.queue; qrev = d.rev; }   // left out when this revision is here already
     st = d;
     renderOutputs(d);
     $("desk").style.display = d.pamode ? "inline-block" : "none";
@@ -2616,8 +4265,10 @@ function poll() {
     }
     if (Date.now() - volHold > 3000) $("vol").value = d.vol;
     const cur = d.qindex;
-    renderQueue(d.queue, cur);
-    const t = cur >= 0 && d.queue[cur];
+    const key = [qrev, cur, d.upnext, d.pending].join("|");
+    if (key !== qkey) { qkey = key; drawQueue(); }   // not every poll: an open row keeps its focus
+    drawQHead(d); drawModes(d);
+    const t = cur >= 0 && Q[cur];
     const p = t ? t.path : null;
     if (p !== bigPath) {
       bigPath = p;

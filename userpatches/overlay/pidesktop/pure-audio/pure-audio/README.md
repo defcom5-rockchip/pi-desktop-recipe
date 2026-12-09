@@ -27,6 +27,15 @@ volume turned down). What the DAC or the cable does after that, it cannot see.
 - The page shows **BIT-PERFECT** when the DAC runs at the file's own rate and format
   and the player changes nothing, or says what changed (resampled, float converted to
   integer, a lossy or DSD file, player volume not at 100 %).
+- Playlists from the phone: add to the queue, play next, reorder, remove, save and load
+  playlists, shuffle (tracks or whole albums) and repeat, all while the music plays (see the
+  wiim-hires README). The shuffle order is decided in advance, so the next tracks are still
+  copied to RAM and played gaplessly. Saved playlists are kept in
+  `~/.local/share/wiim-hires/playlists` of the user Pure Audio runs as, the folder the desktop
+  app uses too. Their tracks are named relative to the music folder (`/mnt/nfs` here; on the
+  desktop the SMB share or `~/Music`), so a playlist saved in one finds its tracks in the other
+  only if the music sits at the same paths below both: here the share's own folder (`Music/...`)
+  is part of the path.
 - When something goes wrong, the page says what and waits instead of skipping:
   - the DAC drops off USB: playback resumes at the same spot when it is back;
   - another program holds the DAC (for example Rhythmbox on the desktop): it starts
