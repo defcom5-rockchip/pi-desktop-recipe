@@ -87,17 +87,23 @@ Comment: The complete source (libpidesktop-ffmali.c, build.sh, README) is instal
  this image.
 
 Files: /usr/share/plymouth/themes/pi-desktop/*
-Copyright: the Plymouth authors: 2006-2008 Red Hat, Inc., 2007-2008 Ray Strode and the others named in
- /usr/share/doc/plymouth/copyright
+Copyright: 2006-2008 Red Hat, Inc.
+ 2007-2008 Ray Strode
+ 2003 University of Southern California
+ 2003 Charlie Brej
  2009-2014 Daniel Baumann (debian/*, the packaging files, which hold Ubuntu's own pictures)
  2026 defcom5-rockchip (the edits to pi-desktop.plymouth)
 License: GPL-2.0-or-later
- The spinner theme of Ubuntu 26.04's plymouth package. Its descriptor is Plymouth's ("A theme designed by
- jimmac"), with lines from Plymouth's bgrt theme, edited by Plaid Pi: name and description, fonts, colours, image
- folder and watermark position. Its pictures are copied unchanged; the spinner frames, entry.png, lock.png and
- keyboard.png among them are Ubuntu's own, which that package installs in place of Plymouth's.
- The logo image in the same folder, bgrt-fallback.png, is Plaid Pi's artwork and is listed in the next paragraph.
  On Debian-based systems the full text is in /usr/share/common-licenses/GPL-2.
+Comment: The spinner theme of Ubuntu 26.04's plymouth package: its pictures (the animation and throbber frames and
+ the dialog pictures) unchanged, and its descriptor, which is Plymouth's ("A theme designed by jimmac") with lines
+ from Plymouth's bgrt theme, edited by Plaid Pi: name and description, fonts, colours, image folder and watermark
+ position. The animation and throbber frames, entry.png,
+ lock.png and keyboard.png are Ubuntu's own, which that package installs in place of Plymouth's; bullet.png,
+ capslock.png and keymap-render.png are Plymouth's. The copyright lines are those of
+ /usr/share/doc/plymouth/copyright, which gives no separate line for Ubuntu's pictures: its debian/* line covers
+ them. Ubuntu's changelog for the package (apt changelog plymouth) credits some of the people who drew them.
+ The logo image in the same folder, bgrt-fallback.png, is Plaid Pi's artwork and is listed in the next paragraph.
 
 Files: /usr/share/backgrounds/pi-desktop/* /usr/share/pi-desktop/screensaver/* /usr/share/pi-desktop/fastfetch/plaid.ans
  /usr/share/icons/hicolor/*/apps/pi-desktop.* /usr/share/icons/hicolor/scalable/apps/pidesktop-get-*.svg
