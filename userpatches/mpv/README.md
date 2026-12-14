@@ -1,13 +1,29 @@
 # mpv for Pi-Desktop
 
-**Plaid Pi 6.5 ships mpv `0.42.0-1~pd4`** (packages `mpv`, `libmpv2`) with libplacebo `7.387.0-1~pd2` and libdvdread
-`7.1.1-1~pd1`, built by `userpatches/backports-2026-11/run-backports.sh` from the source packages in that folder:
-Ubuntu 26.04's mpv packaging on the upstream 0.42.0 tarball, the two patches below refreshed with exact context,
-DVD-Audio enabled (`dvda://`), the native PipeWire audio output built in, and this folder's `mpv.conf` as the
-packaged conffile (`ao=pipewire,alsa`, `vd-lavc-film-grain=cpu`, the `[pidesktop-kde]` profile). mpv 0.42 opens DVD
-and Blu-ray folder copies (VIDEO_TS, BDMV) in place; the image's `cinemosk-play` and the mpv script
-`pidesktop-cinema.lua` build on that. The image holds `mpv` and `libmpv2`. The text below is the 4.5–6.0 record
-(`build-mpv-deb.sh` builds the 0.41 `+pd2` packages); the patches are the same files.
+**Plaid Pi ships mpv `0.42.0-1~pd6`** from the release after 8.0 (6.5 to 8.0 shipped `~pd4`; packages `mpv`,
+`libmpv2`) with libplacebo `7.387.0-1~pd2` and libdvdread `7.1.1-1~pd1`. The source package is in
+`userpatches/backports-2026-11/sources/mpv/`: Ubuntu 26.04's mpv packaging on the upstream 0.42.0 tarball, the five
+patches below, DVD-Audio enabled (`dvda://`), the native PipeWire audio output built in, and this folder's `mpv.conf`
+as the packaged conffile (`ao=pipewire,alsa`, `vd-lavc-film-grain=cpu`, the `[pidesktop-kde]` profile). `~pd6` was
+built from it by `dpkg-buildpackage` in the arm64 26.04 chroot that `run-backports.sh` makes (`ONLY=mpv` builds it the
+same way). mpv 0.42 opens DVD and Blu-ray folder copies (VIDEO_TS, BDMV) in place; the image's `cinemosk-play` and the
+mpv script `pidesktop-cinema.lua` build on that. The image holds `mpv` and `libmpv2`. The text further down is the
+4.5–6.0 record (`build-mpv-deb.sh` builds the 0.41 `+pd2` packages); patches 0001 and 0002 are the same files.
+
+**What `~pd6` adds to `~pd4`** (`patches/`; each patch's header says where it comes from and what was measured):
+
+- `0003-vd_lavc-delay-hwaccel-frames-before-passing-them-on.patch` and
+  `0004-vd_lavc-hold-back-4-hardware-decoded-frames-instead-of-2.patch` (from `~pd5`): upstream mpv pull request 18767,
+  commits 7cf40ca1f586 and 55d3feb45c3d on master (after 0.42.0), unchanged. mpv holds back four hardware-decoded
+  frames before they go to the video output, so the output no longer waits for frames still being decoded. Measured on
+  an Orange Pi 5 Plus at 4K60 (2026-12-10): 10-bit AV1 with `vo=gpu-next` drops about 42 % fewer frames and plays at
+  full speed (0.86 of real time before); the other codecs unchanged; about 100 MiB more memory per 4K stream.
+- `0005-vo_dmabuf_wayland-key-wl_buffers-on-the-dma-buf-and-sync-surfaces.patch` (`~pd6`, Plaid Pi's): with
+  `vo=dmabuf-wayland` and VA-API, every drawn frame is exported and synced, and its Wayland buffer is found by the
+  exported dma-buf instead of by the VA surface id. Before, with rockchip-vaapi's zero-copy, old pictures came back on
+  screen (seen as flicker; 74 steps backward in 6 s of a 4K60 clip whose frames carry their number as a barcode,
+  read back from the display plane). After: every picture in order, on a display overlay plane and composited,
+  measured and watched at 3840x2160 60 and 120 Hz (2026-12-13 and 14).
 
 Pi-Desktop 4.5 ships Ubuntu 26.04's mpv source package `0.41.0-2ubuntu4` rebuilt with two patches as
 `0.41.0-2ubuntu4+pd2` (binary packages `mpv`, `libmpv2`; `libmpv-dev` is built too). It links Ubuntu's libplacebo

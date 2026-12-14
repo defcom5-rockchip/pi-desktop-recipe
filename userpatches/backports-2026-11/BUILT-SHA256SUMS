@@ -33,6 +33,6 @@ e4b5b63673b672413e4d4b9c2c2d748958dbdcca39215c27dacc2605f93eed2f  gstreamer1.0/l
 1f6f97abab94de05bb5f251ce74e3d3c09b44bbb51f6d4ce5bbd0dc3e4a17210  libdvdread/libdvdread-dev_7.1.1-1~pd1_arm64.deb
 3ed46a52ea66fee1b0a44ff4b09944fe89e1d9fd934bf59b185a022f2f0ef074  libplacebo/libplacebo387_7.387.0-1~pd2_arm64.deb
 37b5e1b723e3dd99257a6a5bf0bcfac7459f27b8c3ff50c85d03b9852001cbed  libplacebo/libplacebo-dev_7.387.0-1~pd2_arm64.deb
-6b0c46d506fd7e45e3773c73d8a3801333b14cd169f8d8bceb54d115870ed1f8  mpv/libmpv2_0.42.0-1~pd4_arm64.deb
-17b67e7905cdeeea65d90b544557d882f749990ff9ed78ef305ab2ade28ec8f5  mpv/libmpv-dev_0.42.0-1~pd4_arm64.deb
-4c2861faf8b9b27c231e7a16f0cf2b2e864684e211bbe4a9c3066228f10be56d  mpv/mpv_0.42.0-1~pd4_arm64.deb
+f8740679a8767626fa086cd544bdd40d67f9ec7c4cec095b92291a97b60d496c  mpv/libmpv2_0.42.0-1~pd6_arm64.deb
+67afa2e40711c896ad4feda0ba3cdf6080ed185a8afc33e9de3e1c8110ef98b6  mpv/libmpv-dev_0.42.0-1~pd6_arm64.deb
+f2b90e72f963cccfeb1099a7f28482c86e75e5f5ee616d31ee409de65deaffc4  mpv/mpv_0.42.0-1~pd6_arm64.deb

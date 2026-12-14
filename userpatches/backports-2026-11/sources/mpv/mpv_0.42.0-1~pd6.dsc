@@ -2,7 +2,7 @@ Format: 3.0 (quilt)
 Source: mpv
 Binary: mpv, libmpv2, libmpv-dev
 Architecture: any
-Version: 0.42.0-1~pd4
+Version: 0.42.0-1~pd6
 Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
 Uploaders: Alessandro Ghedini <ghedo@debian.org>, Reinhard Tartler <siretart@tauware.de>, James Cowgill <jcowgill@debian.org>, Sebastian Ramacher <sramacher@debian.org>
 Homepage: https://mpv.io/
@@ -16,11 +16,11 @@ Package-List:
  mpv deb video optional arch=any
 Checksums-Sha1:
  f6f4b81443c467a146b00bc3d0c21ccfe60f998e 7515468 mpv_0.42.0.orig.tar.gz
- 769397b824dff9f5db8299a2adb35a4f04cc87aa 23736 mpv_0.42.0-1~pd4.debian.tar.xz
+ f7ca5bd16b311ce4f74c575b4450f88011d7f813 30948 mpv_0.42.0-1~pd6.debian.tar.xz
 Checksums-Sha256:
  bcfebbfa2b65a6d88dc97ea18117831072373e38b5785a2afb874ed4df5070dd 7515468 mpv_0.42.0.orig.tar.gz
- 0c3286ea969108742e9f3f70aed680e5761fa9b72c273a51ce75601f9ccdc44a 23736 mpv_0.42.0-1~pd4.debian.tar.xz
+ 78bb44093ac9a0503755e97a3d4a1be530fe2013e0587c700ab1434938414361 30948 mpv_0.42.0-1~pd6.debian.tar.xz
 Files:
  7d97fa20fd67f8d71be640a6b1e1d434 7515468 mpv_0.42.0.orig.tar.gz
- cdff9f90dc00a067e3c624133459be8c 23736 mpv_0.42.0-1~pd4.debian.tar.xz
+ 63bc924b2e4470b36df141095ceed78e 30948 mpv_0.42.0-1~pd6.debian.tar.xz
 Original-Maintainer: Debian Multimedia Maintainers <debian-multimedia@lists.debian.org>

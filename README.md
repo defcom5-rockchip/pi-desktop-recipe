@@ -61,7 +61,7 @@ at build time, or is a pre-built input attached to a GitHub release of this repo
 | `userpatches/bootenv/rk35xx.txt` | Boot environment (`cma=512M`, FRL poll off); `customize-image.sh` adds `rockchipdrm.allow_frl=1` to the image's boot arguments. |
 | `userpatches/gcc/` | The gnome-control-center patch and the script that rebuilds the `+pd3.4` packages. |
 | `userpatches/rhythmbox/` | The Rhythmbox 3.5.1 build script and its one patch. |
-| `userpatches/mpv/` | The two mpv patches (`patches/`), the `mpv.conf` the 6.5 mpv packages carry, and the 4.5–6.0 record (`build-mpv-deb.sh`, which turned Ubuntu's `mpv 0.41.0-2ubuntu4` source into `+pd2`). 6.5's mpv 0.42 is built by `userpatches/backports-2026-11/`. |
+| `userpatches/mpv/` | The five mpv patches (`patches/`: two for the Mali driver, upstream pull request 18767 as two commits, Plaid Pi's dmabuf-wayland fix), the `mpv.conf` the mpv 0.42 packages carry, and the 4.5–6.0 record (`build-mpv-deb.sh`, which turned Ubuntu's `mpv 0.41.0-2ubuntu4` source into `+pd2`). mpv 0.42 (6.5 onward; `~pd6` after 8.0) is built from `userpatches/backports-2026-11/sources/mpv/`. |
 | `userpatches/gst-plugins-good/` | The 4.5–6.0 record: the upstream flacparse patch and the script that rebuilt Ubuntu's `gst-plugins-good1.0 1.28.2-2ubuntu0.4` as `+pd1`. 6.5 ships GStreamer 1.28.9 from `userpatches/backports-2026-11/` instead. |
 | `userpatches/backports-2026-11/` | The script (`run-backports.sh`) and the patched source packages (`sources/*/*.dsc` + `.debian.tar.xz`) that built 6.5's mpv 0.42, libplacebo 7.387, libdvdread 7.1.1 and GStreamer 1.28.9 packages in an arm64 Ubuntu 26.04 chroot; its README lists the per-package changes. |
 | `userpatches/staged-experiments/` | Notes and patches from the 4K@120 investigation. Not part of the build (the framework ignores this directory); kept as the record behind kernel patches 0007–0011. |
@@ -250,7 +250,7 @@ package is ARM's proprietary driver as packaged by Rockchip and is not built fro
   VA-API prefs and a neutral policy (telemetry, studies and Pocket off); Chrome is fetched from Google's signed
   repository. VSCodium replaces VS Code. Ubuntu's wallpapers and docs are removed and the OS name is Plaid Pi
   (Canonical's IP policy for modified images).
-- mpv and libmpv2 are held (`apt-mark hold`): a future Ubuntu mpv 0.42 or newer would replace the `~pd4` build and draw 10-bit video dark
+- mpv and libmpv2 are held (`apt-mark hold`): a future Ubuntu mpv 0.42 or newer would replace the `~pd6` build and draw 10-bit video dark
   on the Mali driver. The GStreamer 1.28.9 packages are not held: `~pd1` sorts below any Ubuntu update of the same
   upstream version, and the first-boot check reports which build is present.
 

@@ -294,7 +294,7 @@ if ls "$OV"/debs/media/*.deb >/dev/null 2>&1; then
 			|| warn "Pi-Desktop mpv debs failed; Ubuntu's mpv stays (copy-back)"
 	fi
 	for p in librockchip-mpp1 librockchip-mpp-dev librockchip-vpu1 rockchip-vaapi rockchip-vaapi-driver librga2 libv4l-rkmpp; do dpkg -s "$p" >/dev/null 2>&1 && apt-mark hold "$p" >/dev/null; done
-	# Hold mpv (and libmpv2) only when it is Pi-Desktop's build (0.42.0 on Ubuntu's packaging + two patches, ~pdN): with
+	# Hold mpv (and libmpv2) only when it is Pi-Desktop's build (0.42.0 on Ubuntu's packaging + Plaid Pi's patches, ~pdN): with
 	# zero-copy on and the 10-bit profile removed (below), Ubuntu's mpv draws 10-bit near-black (KNOWN-ISSUES VID-7). Ubuntu
 	# updates of 0.41 sort below 0.42, so the hold is a guard against a future archive 0.42+. The price: Ubuntu's mpv
 	# fixes arrive only with a Pi-Desktop rebuild. Never hold Ubuntu's own mpv (that would freeze it off security updates).

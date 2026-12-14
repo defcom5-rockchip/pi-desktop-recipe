@@ -1,0 +1,498 @@
+Description: vo_dmabuf_wayland: key wl_buffers on the dma-buf, export and sync every frame
+ vo_dmabuf_wayland finds the wl_buffer of a VA-API frame by its
+ VASurfaceID. Apart from one export per reconfig to learn the format, it
+ calls vaExportSurfaceHandle() only when it makes a new wl_buffer: for
+ each of the first 15 frames, later only for a surface id it has no
+ wl_buffer for. From then on a surface is shown through the dma-buf it
+ had at that export. It also never calls vaSyncSurface(). libva does not
+ say that a surface keeps one buffer, and it says that an export does not
+ wait for the decoder (va.h: "This does not perform any synchronisation.
+ If the contents of the surface will be read, vaSyncSurface() must be
+ called before doing so").
+ .
+ A driver that keeps each decoded picture in the decoder's own buffer
+ (rockchip-vaapi 5.0.0 over Rockchip MPP, zero-copy: the same surface is
+ exported as another dma-buf after every decode) then gets old pictures
+ on screen. Measured on an Orange Pi 5 Plus (KDE, 3840x2160 HEVC 60 fps
+ clip with the picture number as a barcode, read back for 6 s from the
+ buffer a DRM plane shows, 2026-12-13): 74 steps backward in the picture
+ order with vo=dmabuf-wayland; none with the driver's copy mode; none
+ with vo=gpu-next, which exports and syncs every frame (hwdec_vaapi.c).
+ .
+ Changes, VA-API frames:
+  - Every drawn frame is exported once and synced; the descriptor goes
+    to the lookup and, if a wl_buffer has to be made, to the importer,
+    and its file descriptors are closed after that. The export comes
+    before the sync, as in hwdec_vaapi.c: rockchip-vaapi copies the
+    picture out of the decoder's buffer when a surface is synced that
+    was not exported since its decode. A failed sync is logged at
+    verbose level and the frame is still shown.
+  - The wl_buffer is found by where the first plane is: the inode number
+    of its dma-buf and the plane's offset. Linux 5.3 and later give
+    every dma-buf an inode of its own on the "dmabuf" filesystem
+    (DMA_BUF_MAGIC), the same for every file descriptor of that dma-buf
+    (numbered by a 64-bit counter since 5.18).
+  - Whether the inode can be used is decided once per reconfig: the
+    first frame is exported twice, and only if both exports are on that
+    filesystem and have the same inode is the dma-buf the key. Otherwise
+    the VASurfaceID stays the key, as before: on older Linux and other
+    systems, and with a driver that makes a new dma-buf for every export
+    of the same memory (libva-v4l2-request calls VIDIOC_EXPBUF per
+    export). The choice is logged at verbose level. The key carries a
+    flag, so an inode number never matches a surface id, and a frame
+    whose dma-buf cannot be identified while dma-bufs are the key is
+    dropped rather than looked up by surface id.
+ Changes, all frames:
+  - The list is kept in order of last use and holds at most 64
+    wl_buffers; the least recently used one is destroyed. Before, the
+    list could only grow until the next seek.
+ The first 15 frames after a start or a seek still get a new wl_buffer
+ each (WL_BUFFERS_WANTED). DRM PRIME frames keep their key, the fd number
+ of the first object.
+ .
+ Other drivers: where a surface keeps its buffer, every export of it is
+ the same dma-buf (Mesa exports the surface's own resource each time, and
+ the kernel keeps one dma-buf per GEM object while a handle to it
+ exists), so wl_buffers are reused exactly as before. New per drawn frame
+ are one export, one fstat(), the close() calls and one vaSyncSurface();
+ vo=gpu-next exports and syncs every frame it maps too.
+ .
+ Run on a board, 2026-12-13, Orange Pi 5 Plus, rockchip-vaapi 5.0.0 with
+ zero-copy on, same barcode test, with the second version of this patch:
+ 361 pictures in order (360 steps of +1, none backward) on a DRM overlay
+ plane and the same when composited; the log said "Looking up wl_buffers
+ by dma-buf."; a 14 s run made 33 wl_buffers for 837 attaches, so the
+ limit of 64 was never reached. The first version had passed the same
+ test. This third version differs from the second in two places: a frame
+ whose dma-buf cannot be identified is dropped instead of being looked up
+ by surface id, and one function was renamed. It was compiled for arm64
+ without warnings and has not been run on a board itself. No version has
+ been run with Mesa or an Intel driver.
+ .
+ Written with Claude (Anthropic): the LLM found the cause from the plane
+ read-back and the two sources, and wrote the change.
+Author: defcom5-rockchip <286489597+defcom5-rockchip@users.noreply.github.com>
+Origin: vendor, Pi-Desktop
+Forwarded: no
+Last-Update: 2026-12-14
+---
+--- a/video/out/vo_dmabuf_wayland.c
++++ b/video/out/vo_dmabuf_wayland.c
+@@ -16,9 +16,14 @@
+  */
+ 
+ #include <sys/mman.h>
++#include <sys/stat.h>
+ #include <unistd.h>
+ #include "config.h"
+ 
++#if HAVE_LINUX_FSTATFS
++#include <sys/vfs.h>
++#endif
++
+ #if HAVE_DRM
+ #include <libavutil/hwcontext_drm.h>
+ #endif
+@@ -51,12 +56,36 @@
+ // flickering artifact in certain formats.
+ #define WL_BUFFERS_WANTED 15
+ 
++// With more buffers than this, the least recently used one is destroyed, so
++// that memory the decoder no longer uses doesn't stay alive. The number is
++// several times the 16 reference pictures a decoder keeps at most.
++#define WL_BUFFERS_MAX 64
++
++// The filesystem that dma-bufs are on since Linux 5.3 (linux/magic.h).
++#define DMA_BUF_MAGIC 0x444d4142
++
+ enum hwdec_type {
+     HWDEC_NONE,
+     HWDEC_VAAPI,
+     HWDEC_DRMPRIME,
+ };
+ 
++// Where the first plane of a frame is. wl_buffers are looked up by it.
++struct buffer_id {
++    bool dmabuf;        // object is the inode number of a dma-buf,
++    uint64_t object;    // otherwise a VA surface id or a DRM PRIME fd
++    uint32_t offset;
++};
++
++// The frame that is being drawn. A VA-API surface is exported once per draw,
++// and its file descriptors are closed when the wl_buffer is found or made.
++struct frame_export {
++    struct buffer_id id;
++#if HAVE_VAAPI
++    VADRMPRIMESurfaceDescriptor desc;
++#endif
++};
++
+ struct buffer {
+     struct vo *vo;
+     struct wl_buffer *buffer;
+@@ -64,7 +93,7 @@ struct buffer {
+     struct vo_frame *frame;
+ 
+     uint32_t drm_format;
+-    uintptr_t id;
++    struct buffer_id id;
+ };
+ 
+ struct osd_buffer {
+@@ -102,6 +131,7 @@ struct priv {
+ 
+     bool destroy_buffers;
+     bool force_window;
++    bool dmabuf_ids;
+     enum hwdec_type hwdec_type;
+ 
+     struct mp_image_params target_params;
+@@ -138,15 +168,91 @@ static void close_file_descriptors(const
+     for (int i = 0; i < desc->num_objects; i++)
+         close(desc->objects[i].fd);
+ }
++
++// vaExportSurfaceHandle() doesn't wait for the decoder, and the compositor
++// may read the buffer as soon as it is attached, so sync the surface as well.
++// The order is that of hwdec_vaapi: a driver may copy the picture out of the
++// decoder's buffer if a surface is synced without having been exported.
++static bool vaapi_export_and_sync(struct vo *vo, struct mp_image *src,
++                                  VADRMPRIMESurfaceDescriptor *desc)
++{
++    struct priv *p = vo->priv;
++    VASurfaceID surface = va_surface_id(src);
++    VADisplay display = ra_get_native_resource(p->ctx->ra, "VADisplay");
++    VAStatus status =
++        vaExportSurfaceHandle(display, surface,
++                              VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
++                              VA_EXPORT_SURFACE_COMPOSED_LAYERS |
++                              VA_EXPORT_SURFACE_READ_ONLY, desc);
++
++    if (!CHECK_VA_STATUS(vo, "vaExportSurfaceHandle()")) {
++        /* invalid surface warning => composed layers not supported */
++        if (status == VA_STATUS_ERROR_INVALID_SURFACE)
++            MP_VERBOSE(vo, "vaExportSurfaceHandle: composed layers not supported.\n");
++        return false;
++    }
++
++    status = vaSyncSurface(display, surface);
++    // No need to error out if sync fails, but good to know if it did.
++    CHECK_VA_STATUS_LEVEL(vo, "vaSyncSurface()", MSGL_V);
++    return true;
++}
++
++static int vaapi_first_fd(const VADRMPRIMESurfaceDescriptor *desc)
++{
++    return desc->objects[desc->layers[0].object_index[0]].fd;
++}
++
++// Whether the inode number of a dma-buf can stand for the buffer a surface is
++// in. The kernel must have an inode per dma-buf (Linux 5.3 and later, which
++// keep them on a filesystem of their own), and the driver must not make a new
++// dma-buf for every export of the same memory, as drivers that export with
++// VIDIOC_EXPBUF do.
++static bool vaapi_dmabuf_ids(struct vo *vo, struct mp_image *src,
++                             const VADRMPRIMESurfaceDescriptor *desc)
++{
++    bool same = false;
++#if HAVE_LINUX_FSTATFS
++    VADRMPRIMESurfaceDescriptor again = {0};
++    struct statfs fs;
++    struct stat st[2];
++    int fd = vaapi_first_fd(desc);
++
++    same = !fstatfs(fd, &fs) && fs.f_type == DMA_BUF_MAGIC &&
++           vaapi_export_and_sync(vo, src, &again) &&
++           !fstat(fd, &st[0]) && !fstat(vaapi_first_fd(&again), &st[1]) &&
++           st[0].st_dev == st[1].st_dev && st[0].st_ino == st[1].st_ino;
++    close_file_descriptors(&again);
++#endif
++    return same;
++}
+ #endif
+ 
+-static uintptr_t vaapi_surface_id(struct mp_image *src)
++static bool vaapi_frame_export(struct vo *vo, struct mp_image *src,
++                               struct frame_export *ex)
+ {
+-    uintptr_t id = 0;
++    bool exported = false;
+ #if HAVE_VAAPI
+-    id = (uintptr_t)va_surface_id(src);
++    struct priv *p = vo->priv;
++    struct stat st;
++
++    exported = vaapi_export_and_sync(vo, src, &ex->desc);
++    if (exported) {
++        // A driver may keep each picture it decodes into a surface in another
++        // buffer, so go by the dma-buf rather than by the surface if possible.
++        ex->id.object = va_surface_id(src);
++        ex->id.offset = ex->desc.layers[0].offset[0];
++        if (p->dmabuf_ids) {
++            // Don't fall back to the surface id here: the two kinds of key
++            // must not be mixed in one list.
++            if (fstat(vaapi_first_fd(&ex->desc), &st))
++                return false;
++            ex->id.dmabuf = true;
++            ex->id.object = st.st_ino;
++        }
++    }
+ #endif
+-    return id;
++    return exported;
+ }
+ 
+ static bool vaapi_drm_format(struct vo *vo, struct mp_image *src)
+@@ -156,19 +262,13 @@ static bool vaapi_drm_format(struct vo *
+     struct priv *p = vo->priv;
+     VADRMPRIMESurfaceDescriptor desc = {0};
+ 
+-    uintptr_t id = vaapi_surface_id(src);
+-    VADisplay display = ra_get_native_resource(p->ctx->ra, "VADisplay");
+-    VAStatus status = vaExportSurfaceHandle(display, id, VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
+-                                            VA_EXPORT_SURFACE_COMPOSED_LAYERS | VA_EXPORT_SURFACE_READ_ONLY, &desc);
+-
+-    if (!CHECK_VA_STATUS(vo, "vaExportSurfaceHandle()")) {
+-        /* invalid surface warning => composed layers not supported */
+-        if (status == VA_STATUS_ERROR_INVALID_SURFACE)
+-            MP_VERBOSE(vo, "vaExportSurfaceHandle: composed layers not supported.\n");
++    if (!vaapi_export_and_sync(vo, src, &desc))
+         goto done;
+-    }
+     p->drm_format = desc.layers[0].drm_format;
+     p->drm_modifier = desc.objects[0].drm_format_modifier;
++    p->dmabuf_ids = vaapi_dmabuf_ids(vo, src, &desc);
++    MP_VERBOSE(vo, "Looking up wl_buffers by %s.\n",
++               p->dmabuf_ids ? "dma-buf" : "VA surface");
+     format = true;
+ done:
+     close_file_descriptors(&desc);
+@@ -176,43 +276,34 @@ done:
+     return format;
+ }
+ 
+-static void vaapi_dmabuf_importer(struct buffer *buf, struct mp_image *src,
++static void vaapi_dmabuf_importer(struct buffer *buf,
++                                  const struct frame_export *ex,
+                                   struct zwp_linux_buffer_params_v1 *params)
+ {
+ #if HAVE_VAAPI
+     struct vo *vo = buf->vo;
+     struct priv *p = vo->priv;
+-    VADRMPRIMESurfaceDescriptor desc = {0};
+-    VADisplay display = ra_get_native_resource(p->ctx->ra, "VADisplay");
++    const VADRMPRIMESurfaceDescriptor *desc = &ex->desc;
+ 
+     /* composed has single layer */
+     int layer_no = 0;
+-    buf->id = vaapi_surface_id(src);
+-    VAStatus status = vaExportSurfaceHandle(display, buf->id, VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
+-                                            VA_EXPORT_SURFACE_COMPOSED_LAYERS | VA_EXPORT_SURFACE_READ_ONLY, &desc);
+-
+-    if (!CHECK_VA_STATUS(vo, "vaExportSurfaceHandle()")) {
+-        /* invalid surface warning => composed layers not supported */
+-        if (status == VA_STATUS_ERROR_INVALID_SURFACE)
+-            MP_VERBOSE(vo, "vaExportSurfaceHandle: composed layers not supported.\n");
+-        goto done;
+-    }
+-    buf->drm_format = desc.layers[layer_no].drm_format;
+-    if (!ra_compatible_format(p->ctx->ra, buf->drm_format, desc.objects[0].drm_format_modifier)) {
++    buf->drm_format = desc->layers[layer_no].drm_format;
++    if (!ra_compatible_format(p->ctx->ra, buf->drm_format,
++                              desc->objects[0].drm_format_modifier))
++    {
+         MP_VERBOSE(vo, "%s(%016" PRIx64 ") is not supported.\n",
+-                   mp_tag_str(buf->drm_format), desc.objects[0].drm_format_modifier);
++                   mp_tag_str(buf->drm_format), desc->objects[0].drm_format_modifier);
+         buf->drm_format = 0;
+-        goto done;
++        return;
+     }
+-    for (int plane_no = 0; plane_no < desc.layers[layer_no].num_planes; ++plane_no) {
+-        int object = desc.layers[layer_no].object_index[plane_no];
+-        uint64_t modifier = desc.objects[object].drm_format_modifier;
+-        zwp_linux_buffer_params_v1_add(params, desc.objects[object].fd, plane_no, desc.layers[layer_no].offset[plane_no],
+-                                       desc.layers[layer_no].pitch[plane_no], modifier >> 32, modifier & 0xffffffff);
++    for (int plane_no = 0; plane_no < desc->layers[layer_no].num_planes; ++plane_no) {
++        int object = desc->layers[layer_no].object_index[plane_no];
++        uint64_t modifier = desc->objects[object].drm_format_modifier;
++        zwp_linux_buffer_params_v1_add(params, desc->objects[object].fd, plane_no,
++                                       desc->layers[layer_no].offset[plane_no],
++                                       desc->layers[layer_no].pitch[plane_no],
++                                       modifier >> 32, modifier & 0xffffffff);
+     }
+-
+-done:
+-    close_file_descriptors(&desc);
+ #endif
+ }
+ 
+@@ -255,7 +346,6 @@ static void drmprime_dmabuf_importer(str
+     if (!desc)
+         return;
+ 
+-    buf->id = drmprime_surface_id(src);
+     for (layer_no = 0; layer_no < desc->nb_layers; layer_no++) {
+         AVDRMLayerDescriptor layer = desc->layers[layer_no];
+ 
+@@ -273,19 +363,31 @@ static void drmprime_dmabuf_importer(str
+ #endif
+ }
+ 
+-static intptr_t surface_id(struct vo *vo, struct mp_image *src)
++static bool frame_export_open(struct vo *vo, struct mp_image *src,
++                              struct frame_export *ex)
+ {
+     struct priv *p = vo->priv;
++    *ex = (struct frame_export){0};
+     switch(p->hwdec_type) {
+     case HWDEC_VAAPI:
+-        return vaapi_surface_id(src);
++        return vaapi_frame_export(vo, src, ex);
+     case HWDEC_DRMPRIME:
+-        return drmprime_surface_id(src);
++        if (!src->planes[0])
++            return false;
++        ex->id.object = drmprime_surface_id(src);
++        return true;
+     default:
+-        return 0;
++        return false;
+     }
+ }
+ 
++static void frame_export_close(struct frame_export *ex)
++{
++#if HAVE_VAAPI
++    close_file_descriptors(&ex->desc);
++#endif
++}
++
+ static bool drm_format_check(struct vo *vo, struct mp_image *src)
+ {
+     struct priv *p = vo->priv;
+@@ -298,7 +400,8 @@ static bool drm_format_check(struct vo *
+     return false;
+ }
+ 
+-static struct buffer *buffer_check(struct vo *vo, struct vo_frame *frame)
++static struct buffer *buffer_check(struct vo *vo, struct vo_frame *frame,
++                                   const struct frame_export *ex)
+ {
+     struct priv *p = vo->priv;
+ 
+@@ -306,13 +409,18 @@ static struct buffer *buffer_check(struc
+     if (wl_list_length(&p->buffer_list) < WL_BUFFERS_WANTED)
+         goto done;
+ 
+-    uintptr_t id = surface_id(vo, frame->current);
+     struct buffer *buf;
+     wl_list_for_each(buf, &p->buffer_list, link) {
+-        if (buf->id == id) {
++        if (buf->id.dmabuf == ex->id.dmabuf &&
++            buf->id.object == ex->id.object &&
++            buf->id.offset == ex->id.offset)
++        {
+             if (buf->frame)
+                 talloc_free(buf->frame);
+             buf->frame = frame;
++            /* Keep the list sorted by last use. */
++            wl_list_remove(&buf->link);
++            wl_list_insert(&p->buffer_list, &buf->link);
+             return buf;
+         }
+     }
+@@ -321,7 +429,18 @@ done:
+     return NULL;
+ }
+ 
+-static struct buffer *buffer_create(struct vo *vo, struct vo_frame *frame)
++static void buffer_destroy(struct buffer *buf)
++{
++    wl_list_remove(&buf->link);
++    if (buf->frame)
++        talloc_free(buf->frame);
++    if (buf->buffer)
++        wl_buffer_destroy(buf->buffer);
++    talloc_free(buf);
++}
++
++static struct buffer *buffer_create(struct vo *vo, struct vo_frame *frame,
++                                    const struct frame_export *ex)
+ {
+     struct vo_wayland_state *wl = vo->wl;
+     struct priv *p = vo->priv;
+@@ -329,6 +448,7 @@ static struct buffer *buffer_create(stru
+     struct buffer *buf = talloc_zero(vo, struct buffer);
+     buf->vo = vo;
+     buf->frame = frame;
++    buf->id = ex->id;
+ 
+     struct mp_image *image = buf->frame->current;
+     struct zwp_linux_buffer_params_v1 *params = zwp_linux_dmabuf_v1_create_params(wl->dmabuf);
+@@ -337,7 +457,7 @@ static struct buffer *buffer_create(stru
+ 
+     switch(p->hwdec_type) {
+     case HWDEC_VAAPI:
+-        vaapi_dmabuf_importer(buf, image, params);
++        vaapi_dmabuf_importer(buf, ex, params);
+         break;
+     case HWDEC_DRMPRIME:
+         drmprime_dmabuf_importer(buf, image, params);
+@@ -354,6 +474,10 @@ static struct buffer *buffer_create(stru
+     zwp_linux_buffer_params_v1_destroy(params);
+     wl_buffer_add_listener(buf->buffer, &buffer_listener, buf);
+     wl_list_insert(&p->buffer_list, &buf->link);
++    if (wl_list_length(&p->buffer_list) > WL_BUFFERS_MAX) {
++        struct buffer *last = wl_container_of(p->buffer_list.prev, last, link);
++        buffer_destroy(last);
++    }
+     return buf;
+ err:
+     if (params)
+@@ -365,13 +489,19 @@ err:
+ 
+ static struct buffer *buffer_get(struct vo *vo, struct vo_frame *frame)
+ {
+-    /* Reuse existing buffer if possible. */
+-    struct buffer *buf = buffer_check(vo, frame);
+-    if (buf) {
+-        return buf;
++    struct frame_export ex;
++    struct buffer *buf = NULL;
++
++    if (frame_export_open(vo, frame->current, &ex)) {
++        /* Reuse existing buffer if possible. */
++        buf = buffer_check(vo, frame, &ex);
++        if (!buf)
++            buf = buffer_create(vo, frame, &ex);
+     } else {
+-        return buffer_create(vo, frame);
++        talloc_free(frame);
+     }
++    frame_export_close(&ex);
++    return buf;
+ }
+ 
+ static void destroy_buffers(struct vo *vo)
+@@ -379,18 +509,8 @@ static void destroy_buffers(struct vo *v
+     struct priv *p = vo->priv;
+     struct buffer *buf, *tmp;
+     p->destroy_buffers = false;
+-    wl_list_for_each_safe(buf, tmp, &p->buffer_list, link) {
+-        wl_list_remove(&buf->link);
+-        if (buf->frame) {
+-            talloc_free(buf->frame);
+-            buf->frame = NULL;
+-        }
+-        if (buf->buffer) {
+-            wl_buffer_destroy(buf->buffer);
+-            buf->buffer = NULL;
+-        }
+-        talloc_free(buf);
+-    }
++    wl_list_for_each_safe(buf, tmp, &p->buffer_list, link)
++        buffer_destroy(buf);
+ }
+ 
+ static void destroy_osd_buffers(struct vo *vo)
