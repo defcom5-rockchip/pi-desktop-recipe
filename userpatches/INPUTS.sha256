@@ -37,7 +37,7 @@ d75f7e025f91695ebae3e6085026a4d87356ceb85f78983e805b339a54e02ccb  overlay/pidesk
 ddc1e26c37bd8317077a9cdeff8266224762d80d8c7cbfcb8914ba0f1dbdcaa8  overlay/pidesktop/debs/media/librockchip-mpp1_1.5.0+git20260805.a8b19653+ds-0ubuntu1~rk1+pd36_arm64.deb
 f6b153c16010c70b624afbf508b7fe0fc6d5014706ec309cc808f054e4aa8605  overlay/pidesktop/debs/media/librockchip-vpu1_1.5.0+git20260805.a8b19653+ds-0ubuntu1~rk1+pd36_arm64.deb
 f2b90e72f963cccfeb1099a7f28482c86e75e5f5ee616d31ee409de65deaffc4  overlay/pidesktop/debs/media/mpv_0.42.0-1~pd6_arm64.deb
-0a211d9f493b68f6dee2160c096311642f5033574188c548899f7efbcfd0fd8e  overlay/pidesktop/debs/media/rockchip-vaapi_5.5.0-1_arm64.deb
+dcd00d05ff5aa378bd5e8b056018ed69ded3f10ad3576726588322025ceacc4e  overlay/pidesktop/debs/media/rockchip-vaapi_5.5.0-1_arm64.deb
 70304131e4db5f0143293471c2adcc91c6bfb5926a2b99f943d00e47adb9a3fc  overlay/pidesktop/debs/pipewire/gstreamer1.0-pipewire_1.6.12-1~pd66_arm64.deb
 b9cba69773a84c70f989118f0b77d371824238a37b4b19d8ed5614a46b61ffb9  overlay/pidesktop/debs/pipewire/libpipewire-0.3-0t64_1.6.12-1~pd66_arm64.deb
 671a261cc37f9aed9b128dafe70c1cd502ba15cfc1b44385d6ec4b0e12acc7d4  overlay/pidesktop/debs/pipewire/libpipewire-0.3-common_1.6.12-1~pd66_all.deb
