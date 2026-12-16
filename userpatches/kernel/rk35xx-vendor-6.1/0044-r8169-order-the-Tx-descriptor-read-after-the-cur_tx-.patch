@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Plaid Pi <286489597+defcom5-rockchip@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 05:00:00 +0000
+Subject: [PATCH] r8169: order the Tx descriptor read after the cur_tx load in
+ rtl_tx()
+
+rtl8169_start_xmit() sets DescOwn in a packet's first descriptor and
+only then, after smp_wmb(), advances tp->cur_tx. rtl_tx() loads cur_tx
+and then the descriptor's opts1 with nothing ordering the two loads, so
+on arm64 it can see the new cur_tx with an opts1 from before DescOwn was
+set, take the just-queued descriptor for a completed one and clear it.
+Transmission then stops until the Tx watchdog resets the chip.
+
+Add the read barrier that pairs with the smp_wmb(). Drop this patch
+when the base carries an upstream fix.
+
+Assisted-by: LLM
+---
+ drivers/net/ethernet/realtek/r8169_main.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/drivers/net/ethernet/realtek/r8169_main.c b/drivers/net/ethernet/realtek/r8169_main.c
+index 28799b0..9e74d33 100644
+--- a/drivers/net/ethernet/realtek/r8169_main.c
++++ b/drivers/net/ethernet/realtek/r8169_main.c
+@@ -4521,6 +4521,10 @@ static void rtl_tx(struct net_device *dev, struct rtl8169_private *tp,
+ 		unsigned int entry = dirty_tx % NUM_TX_DESC;
+ 		u32 status;
+ 
++		/* rtl8169_start_xmit() sets DescOwn, then smp_wmb(), then
++		 * advances cur_tx: read opts1 only after cur_tx was read.
++		 */
++		smp_rmb();
+ 		status = le32_to_cpu(READ_ONCE(tp->TxDescArray[entry].opts1));
+ 		if (status & DescOwn)
+ 			break;
+-- 
+2.53.0
+
