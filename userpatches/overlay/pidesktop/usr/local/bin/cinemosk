@@ -178,6 +178,18 @@ def folder_overrides():
         return 0
 
 
+def dvd_root_of(path):
+    """The DVD folder copy a picked file belongs to (the folder that holds VIDEO_TS), or None."""
+    if not path or not os.path.isabs(path):
+        return None
+    parent = os.path.dirname(path)
+    if os.path.basename(parent).lower() != "video_ts":
+        return None
+    if os.path.splitext(path)[1].lower() not in (".vob", ".ifo", ".bup"):
+        return None
+    return os.path.dirname(parent)
+
+
 def videos_folder():
     start = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_VIDEOS)
     return Gio.File.new_for_path(start) if start and os.path.isdir(start) else None
@@ -475,8 +487,14 @@ class Window(Adw.ApplicationWindow):
         except GLib.Error:
             return
         target = gfile.get_path() or gfile.get_uri()
+        disc = dvd_root_of(target)
+        if disc:
+            # A file inside a DVD folder copy (VIDEO_TS.VOB, VTS_01_1.VOB, ...): mpv would play only that file, often
+            # the disc's intro clip. The disc launcher plays the whole disc, menu included, like the folder button.
+            self.play_disc(disc)
+            return
         try:
-            Gio.Subprocess.new(["mpv", "--player-operation-mode=pseudo-gui", "--", target], Gio.SubprocessFlags.NONE)
+            Gio.Subprocess.new(["mpv", "--player-operation-mode=pseudo-gui", "--fs", "--", target], Gio.SubprocessFlags.NONE)
         except GLib.Error as err:
             self.say(f"Could not start mpv: {err.message}", 5)
 
