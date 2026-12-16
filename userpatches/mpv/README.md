@@ -17,7 +17,7 @@ mpv script `pidesktop-cinema.lua` build on that. The image holds `mpv` and `libm
   commits 7cf40ca1f586 and 55d3feb45c3d on master (after 0.42.0), unchanged. mpv holds back four hardware-decoded
   frames before they go to the video output, so the output no longer waits for frames still being decoded. Measured on
   an Orange Pi 5 Plus at 4K60 (2026-12-10): 10-bit AV1 with `vo=gpu-next` drops about 42 % fewer frames and plays at
-  full speed (0.86 of real time before); the other codecs unchanged; about 100 MiB more memory per 4K stream.
+  full speed (0.86–0.87 of real time before); the other codecs unchanged; about 100 MiB more memory per 4K stream.
 - `0005-vo_dmabuf_wayland-key-wl_buffers-on-the-dma-buf-and-sync-surfaces.patch` (`~pd6`, Plaid Pi's): with
   `vo=dmabuf-wayland` and VA-API, every drawn frame is exported and synced, and its Wayland buffer is found by the
   exported dma-buf instead of by the VA surface id. Before, with rockchip-vaapi's zero-copy, old pictures came back on

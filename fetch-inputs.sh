@@ -7,7 +7,7 @@
 # The recipe installs 67 pre-built files that are too large (or not source) for git: the rebuilt .deb packages
 # under overlay/pidesktop/debs/ (gnome-control-center, Rhythmbox, PipeWire, MPP, rockchip-vaapi, mpv + libmpv2 + libplacebo + libdvdread, GStreamer 1.28.9,
 # pro-updates), the ARM Mali driver package, the patched libmali hook, the libpidesktop-ffmali library for Firefox and
-# the screensaver video, the Pure Audio and disc guides (PDFs), plus the 5 Plus boot blobs (DDR init + BL31 from rockchip-linux/rkbin, userpatches/rkbin/). They are attached to the GitHub release inputs-8.0 instead (asset names there have "~"
+# the screensaver video, the Pure Audio and disc guides (PDFs), plus the 5 Plus boot blobs (DDR init + BL31 from rockchip-linux/rkbin, userpatches/rkbin/). They are attached to the GitHub release inputs-8.5 instead (asset names there have "~"
 # replaced by "."); this script downloads each one into place and checks it against userpatches/INPUTS.sha256.
 #
 #   ./fetch-inputs.sh                       download from the GitHub release (default URL below)
