@@ -1,6 +1,6 @@
 # mpv for Pi-Desktop
 
-**Plaid Pi ships mpv `0.42.0-1~pd6`** from the release after 8.0 (6.5 to 8.0 shipped `~pd4`; packages `mpv`,
+**Plaid Pi ships mpv `0.42.0-1~pd6`** from 8.5 (6.5 to 8.0 shipped `~pd4`; packages `mpv`,
 `libmpv2`) with libplacebo `7.387.0-1~pd2` and libdvdread `7.1.1-1~pd1`. The source package is in
 `userpatches/backports-2026-11/sources/mpv/`: Ubuntu 26.04's mpv packaging on the upstream 0.42.0 tarball, the five
 patches below, DVD-Audio enabled (`dvda://`), the native PipeWire audio output built in, and this folder's `mpv.conf`

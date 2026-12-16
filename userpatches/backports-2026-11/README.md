@@ -38,7 +38,7 @@ upstream version, so an Ubuntu security update of 1.28.9 would replace these pac
 the image instead, because Ubuntu's mpv lacks the Mali patches.
 
 Builds are reproducible from `sources/` with the upstream tarballs; `BUILT-SHA256SUMS` is the record of the
-packages the Plaid Pi 6.5 image ships; for mpv it lists the `~pd6` packages that replaced `~pd4` after 8.0, built from
+packages the Plaid Pi 6.5 image ships; for mpv it lists the `~pd6` packages that replaced `~pd4` in 8.5, built from
 `sources/mpv/` by `dpkg-buildpackage` in the same chroot. Licences: as upstream (mpv GPL-2.0-or-later, conveyed GPL-3.0-or-later as
 Ubuntu links it; libplacebo LGPL-2.1-or-later; libdvdread GPL-2.0-or-later; GStreamer LGPL-2.1-or-later with some
 GPL plugins); this script and README are GPL-3.0-or-later like the rest of the recipe.
