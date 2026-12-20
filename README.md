@@ -33,7 +33,8 @@ Linux 6.1.191 (kernel version string `6.1.191-vendor-rk35xx`) — plus the Plaid
 - PipeWire 1.6.12 / WirePlumber 0.5.18 with a hi-res audio lane, real-time scheduling and a working 3.5 mm jack,
   and GStreamer 1.28.9 (its FLAC seek fix included),
 - GNOME edition: a screensaver service in place of screen blanking, with a patched GNOME Settings Power panel,
-- Pro Updates 1.5.0, the update window,
+- Pro Updates 2.0.0, the update window, and the yt-dlp nightly it keeps current (Deno, which yt-dlp needs for
+  YouTube, is offered by the window, not preinstalled),
 - edits to Armbian's first-login script: the computer name, a short time-zone menu, no automatic desktop login, the
   Wi-Fi radio rule, Pure Audio for the new account and, from 8.0, root locked when both root-password prompts are left
   empty, and the user-name and account-password checks,
@@ -66,7 +67,8 @@ at build time, or is a pre-built input attached to a GitHub release of this repo
 | `userpatches/gst-plugins-good/` | The 4.5–6.0 record: the upstream flacparse patch and the script that rebuilt Ubuntu's `gst-plugins-good1.0 1.28.2-2ubuntu0.4` as `+pd1`. 6.5 ships GStreamer 1.28.9 from `userpatches/backports-2026-11/` instead. |
 | `userpatches/backports-2026-11/` | The script (`run-backports.sh`) and the patched source packages (`sources/*/*.dsc` + `.debian.tar.xz`) that built 6.5's mpv 0.42, libplacebo 7.387, libdvdread 7.1.1 and GStreamer 1.28.9 packages in an arm64 Ubuntu 26.04 chroot; its README lists the per-package changes. |
 | `userpatches/staged-experiments/` | Notes and patches from the 4K@120 investigation. Not part of the build (the framework ignores this directory); kept as the record behind kernel patches 0007–0011. |
-| `userpatches/INPUTS.sha256` | Checksums of the 67 pre-built inputs, with the path each one belongs at under `userpatches/`. |
+| `userpatches/overlay/pidesktop/tools/` | The yt-dlp nightly and its signed checksum list, fetched like the `.deb` inputs (see `SOURCES.md` for refreshing them). |
+| `userpatches/INPUTS.sha256` | Checksums of the 70 pre-built inputs, with the path each one belongs at under `userpatches/`. |
 | `fetch-inputs.sh` | Downloads the pre-built inputs into place and verifies them. |
 | `kernel-config/config-6.1.191-vendor-rk35xx` | `/boot/config-6.1.191-vendor-rk35xx` of the 8.5 release image, the same file as 8.0's (the config the shipped kernel was actually built with; the 6.5, 7.0 and 7.5 images differ in one line, `# CONFIG_DRM_VGEM is not set`). `config-6.1.189-vendor-rk35xx` is the 5.0–6.0 kernel's, `config-6.1.172-vendor-rk35xx` the 4.0 kernel's. |
 | `manifest/packages-8.5-kde.tsv` | `dpkg-query -W` of the 8.5 release image (Orange Pi 5 Plus, KDE), read from the image file: every package installed in the image, with its version. `packages-8.0-kde.tsv`, `packages-7.5-kde.tsv`, `packages-7.0-kde.tsv`, `packages-6.5-kde.tsv`, `packages-6.0.tsv` (5B, GNOME), `packages-6.0-kde.tsv`, `-5.5`, `-5.0` and `-4.0` are the earlier lists. |
@@ -150,8 +152,8 @@ GNOME); `PIDESKTOP_GPU_STACK=panthor|mali|mesa` picks the GPU stack (KDE default
 
 ## Build inputs
 
-67 pre-built files are not in git (`.gitignore` keeps them out): 60 `.deb` packages under
-`userpatches/overlay/pidesktop/debs/`, the patched `libmali-hook.so.1.9.0` under `overlay/pidesktop/gpu/`,
+70 pre-built files are not in git (`.gitignore` keeps them out): 60 `.deb` packages under
+`userpatches/overlay/pidesktop/debs/`, the yt-dlp nightly with its signed checksum list under `overlay/pidesktop/tools/`, the patched `libmali-hook.so.1.9.0` under `overlay/pidesktop/gpu/`,
 `libpidesktop-ffmali.so.1` under `overlay/pidesktop/firefox/ffmali/`, the screensaver video under
 `overlay/pidesktop/usr/share/pi-desktop/screensaver/`, and the Orange Pi 5 Plus boot blobs (DDR init v1.24 and BL31 v1.56
 from rockchip-linux/rkbin; their licence is `userpatches/rkbin/LICENSE`) under `userpatches/rkbin/`, and the two

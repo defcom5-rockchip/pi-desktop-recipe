@@ -44,10 +44,11 @@ Comment:
     details in /usr/share/doc/pro-updates/copyright.
   * yt-dlp (/usr/local/bin/yt-dlp), the nightly build 2026.12.18.232715 from
     https://github.com/yt-dlp/yt-dlp-nightly-builds, unmodified: The Unlicense, by the yt-dlp authors. Source:
-    https://github.com/yt-dlp/yt-dlp commit 5069ada7332af7fa0f9ac3c770f402489621cbd7. It bundles astring 1.9.0 (MIT,
-    Copyright (c) 2015 David Bonnet) and meriyah 7.4.2 (ISC, Copyright (c) 2019 and later, KFlash and others); their
-    full notices are inside the file (yt_dlp_ejs/yt/solver/lib.min.js). Pro Updates keeps it current. Deno is not
-    part of this image: Pro Updates offers to download it from Deno's own release.
+    https://github.com/yt-dlp/yt-dlp commit 5069ada7332af7fa0f9ac3c770f402489621cbd7. Its bundled yt-dlp-ejs 0.9.0
+    (the Unlicense, https://github.com/yt-dlp/ejs) carries astring 1.9.0 (MIT, Copyright (c) 2015 David Bonnet) and
+    meriyah 7.4.2 (ISC, Copyright (c) 2019 and later, KFlash and others); their full notices are inside the file
+    (yt_dlp_ejs/yt/solver/lib.min.js). Pro Updates keeps it current. Deno is not part of this image: Pro Updates
+    offers to download it from Deno's own release.
   * Pure Audio (7.0), the headless music mode: its player and phone page (/usr/local/bin/pure-audio-player), the
     pure-audio command, its tune script, systemd units and polkit rule, and its guide
     (/usr/share/doc/pure-audio/Pure-Audio-Guide.pdf): MIT, by the Plaid Pi maintainer. Licence text in

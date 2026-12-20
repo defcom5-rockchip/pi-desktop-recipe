@@ -716,7 +716,7 @@ fi
 # yt-dlp, the nightly build (mpv plays YouTube URLs through it), in /usr/local/bin, recorded as Pro Updates' own so its
 # window keeps it current. Checked with Pro Updates' own code and pins: the checksum list must carry a good signature from
 # the pinned yt-dlp key, the file must match it, and the version inside the file must be at least tools.json's min_tag.
-# The bytes checked are the bytes written. Not run here (arm64 under emulation); the first-boot check runs it. Deno is NOT
+# The bytes checked are the bytes written. yt-dlp itself is not started here; the first-boot check runs it. Deno is NOT
 # preinstalled (its licence notices would have to ship with it): Pro Updates offers it the first time its window opens.
 # Anything missing or failing refuses the image.
 if TOOLS_OUT=$(umask 022; python3 -I -B - "$OV"/tools 2>&1 <<'PY'
@@ -1389,7 +1389,7 @@ _bh=$(ls /etc/ssh/ssh_host_*_key* /etc/ssl/certs/ssl-cert-snakeoil.pem 2>/dev/nu
 	echo; echo "## key packages"
 	dpkg-query -W -f='${Package} ${Version}\n' 'linux-image-*' 'linux-dtb-*' 'linux-u-boot-*' gnome-shell mutter gdm3 plasma-workspace kwin-wayland sddm mesa-vulkan-drivers libegl-mesa0 'libmali-*' \
 		pipewire wireplumber librockchip-mpp1 librockchip-mpp-dev librockchip-vpu1 librga2 rockchip-vaapi libva2 mpv libmpv2 libplacebo387 libdvdread8t64 libgstreamer1.0-0 gstreamer1.0-plugins-good pro-updates ffmpeg chromium firefox linux-firmware bluez alsa-ucm-conf 2>/dev/null | sort
-	echo; echo "## outside apt (/usr/local/bin, recorded by Pro Updates)"; cat /var/lib/pro-updates/tools/yt-dlp.json; echo
+	echo; echo "## outside apt (/usr/local/bin, recorded by Pro Updates)"; echo "yt-dlp $(cat /var/lib/pro-updates/tools/yt-dlp.json)"
 	echo; echo "## held"; apt-mark showhold
 	echo; echo "## pulseaudio present?"; dpkg -l 'pulseaudio*' 2>/dev/null | grep '^ii' || echo none
 } > /etc/pi-desktop-manifest.txt

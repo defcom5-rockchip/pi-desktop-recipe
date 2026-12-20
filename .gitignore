@@ -23,3 +23,6 @@ parked/
 *.bak*
 # fetched by fetch-inputs.sh (listed in userpatches/INPUTS.sha256): the yt-dlp nightly and its signed checksum list
 userpatches/overlay/pidesktop/tools/
+# the two guides, fetched like the other inputs
+userpatches/overlay/pidesktop/pure-audio/Pure-Audio-Guide.pdf
+userpatches/overlay/pidesktop/usr/share/doc/pi-desktop/Playing-DVDs-and-Blu-rays.pdf
