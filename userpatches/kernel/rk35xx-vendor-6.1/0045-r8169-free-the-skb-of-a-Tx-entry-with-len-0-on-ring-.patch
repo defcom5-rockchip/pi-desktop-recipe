@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Plaid Pi <286489597+defcom5-rockchip@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 04:15:50 +0000
+Subject: [PATCH] r8169: free the skb of a Tx entry with len 0 on ring clean-up
+
+rtl_tx() frees the skb of every completed Tx entry, whatever its len,
+but rtl8169_tx_clear_range() freed it only for entries with a non-zero
+len. An entry holding an skb with len 0 kept its pointer across a ring
+reset; when the entry was reused, the old skb was either counted again
+(a BQL over-completion, which is a BUG in dql_completed()) or leaked.
+No current path creates such an entry; before
+commit c71e3a5cffd5 ("r8169: Fix possible ring buffer corruption on
+fragmented Tx packets.") one did.
+
+Free the skb of every entry that holds one, keep unmapping only entries
+with a non-zero len, and warn once if an entry with len 0 holds an skb.
+Drop this patch when the base carries an upstream change to
+rtl8169_tx_clear_range().
+
+Assisted-by: LLM
+---
+ drivers/net/ethernet/realtek/r8169_main.c | 14 +++++++-------
+ 1 file changed, 7 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/net/ethernet/realtek/r8169_main.c b/drivers/net/ethernet/realtek/r8169_main.c
+index 28799b078032e..7cc51ff181bc2 100644
+--- a/drivers/net/ethernet/realtek/r8169_main.c
++++ b/drivers/net/ethernet/realtek/r8169_main.c
+@@ -4029,15 +4029,15 @@ static void rtl8169_tx_clear_range(struct rtl8169_private *tp, u32 start,
+ 	for (i = 0; i < n; i++) {
+ 		unsigned int entry = (start + i) % NUM_TX_DESC;
+ 		struct ring_info *tx_skb = tp->tx_skb + entry;
+-		unsigned int len = tx_skb->len;
+-
+-		if (len) {
+-			struct sk_buff *skb = tx_skb->skb;
++		struct sk_buff *skb = tx_skb->skb;
+ 
++		if (tx_skb->len)
+ 			rtl8169_unmap_tx_skb(tp, entry);
+-			if (skb)
+-				dev_consume_skb_any(skb);
+-		}
++		else if (WARN_ON_ONCE(skb))
++			tx_skb->skb = NULL;
++
++		if (skb)
++			dev_consume_skb_any(skb);
+ 	}
+ }
+ 
