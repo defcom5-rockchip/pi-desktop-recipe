@@ -21,3 +21,5 @@ __pycache__/
 # Never published: the working tree keeps old versions and backups here
 parked/
 *.bak*
+# fetched by fetch-inputs.sh (listed in userpatches/INPUTS.sha256): the yt-dlp nightly and its signed checksum list
+userpatches/overlay/pidesktop/tools/

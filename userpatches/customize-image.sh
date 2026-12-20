@@ -697,7 +697,7 @@ install -Dm0755 -o root -g root "$OV"/usr/local/bin/pidesktop-netdrive-dialog /u
 install -Dm0644 -o root -g root "$OV"/usr/share/polkit-1/actions/org.pidesktop.netdrive.policy /usr/share/polkit-1/actions/org.pidesktop.netdrive.policy
 install -Dm0644 -o root -g root "$OV"/usr/local/share/applications/org.pidesktop.NetworkDrive.desktop /usr/local/share/applications/org.pidesktop.NetworkDrive.desktop
 log "network drive: helper, dialog, polkit action, launcher"
-# Pro Updates 1.5.0 (github.com/defcom5-rockchip/pro-updates, GPL-3.0-or-later): the update window. A .deb, so dpkg
+# Pro Updates 2.0.0 (github.com/defcom5-rockchip/pro-updates, GPL-3.0-or-later): the update window. A .deb, so dpkg
 # tracks it and `apt remove pro-updates` works. It adds NO Flatpak remote (Flathub only per user, after asking), runs
 # nothing in the background, and does root work through one pkexec helper. Its Ubuntu Pro section says "not checked"
 # here (Armbian replaces the Pro client). /etc/pro-updates/pinned keeps it from offering Flathub swaps for our builds.
@@ -712,6 +712,42 @@ if [[ -n $PUDEB ]]; then
 	rm -f /tmp/pro-updates-install.log
 else
 	warn "pro-updates .deb missing from the overlay"
+fi
+# yt-dlp, the nightly build (mpv plays YouTube URLs through it), in /usr/local/bin, recorded as Pro Updates' own so its
+# window keeps it current. Checked with Pro Updates' own code and pins: the checksum list must carry a good signature from
+# the pinned yt-dlp key, the file must match it, and the version inside the file must be at least tools.json's min_tag.
+# The bytes checked are the bytes written. Not run here (arm64 under emulation); the first-boot check runs it. Deno is NOT
+# preinstalled (its licence notices would have to ship with it): Pro Updates offers it the first time its window opens.
+# Anything missing or failing refuses the image.
+if TOOLS_OUT=$(umask 022; python3 -I -B - "$OV"/tools 2>&1 <<'PY'
+import hashlib, importlib.machinery, importlib.util, io, os, re, sys, zipfile
+tl = sys.argv[1]
+ld = importlib.machinery.SourceFileLoader("puh", "/usr/libexec/pro-updates/pro-updates-helper")
+H = importlib.util.module_from_spec(importlib.util.spec_from_loader("puh", ld)); ld.exec_module(H)
+y = H.load_tools()["yt-dlp"]
+def read(n):
+    with open(os.path.join(tl, n), "rb") as fh: return fh.read()
+sums, data = read("yt-dlp.SHA2-256SUMS"), read("yt-dlp")
+if not H.sig_ok(sums, read("yt-dlp.SHA2-256SUMS.sig"), y["keyring"], y["fingerprint"]):
+    sys.exit("the checksum list has no good signature from the pinned yt-dlp key")
+sha = hashlib.sha256(data).hexdigest()
+if sha != H.sums_entry(sums, y["asset"]): sys.exit("the file does not match its signed checksum")
+with zipfile.ZipFile(io.BytesIO(data)) as z:
+    m = re.search(r"^__version__ = '([^']+)'$", z.read("yt_dlp/version.py").decode(), re.M)
+tag = m.group(1) if m else ""
+if not H.TAG_RE.fullmatch(tag) or H.tag_key(tag) < H.tag_key(y["min_tag"]):
+    sys.exit(f"the file's version {tag!r} is not a nightly of at least {y['min_tag']}")
+dest, new = y["dest"], y["dest"] + ".new"
+os.makedirs(os.path.dirname(dest), exist_ok=True)
+with open(new, "wb") as fh: fh.write(data)
+os.chmod(new, 0o755); os.replace(new, dest)
+H.write_state("yt-dlp", sha, tag)
+print(f"yt-dlp nightly {tag} (signature good)")
+PY
+); then
+	log "tools: $TOOLS_OUT"
+else
+	warn "CRITICAL: yt-dlp: $TOOLS_OUT — refusing to finish this image"; exit 1
 fi
 
 # ---------------------------------------------------------------- identity: Pi-Desktop, engine stays Ubuntu; Armbian cosmetics off, boot glue kept
@@ -1353,6 +1389,7 @@ _bh=$(ls /etc/ssh/ssh_host_*_key* /etc/ssl/certs/ssl-cert-snakeoil.pem 2>/dev/nu
 	echo; echo "## key packages"
 	dpkg-query -W -f='${Package} ${Version}\n' 'linux-image-*' 'linux-dtb-*' 'linux-u-boot-*' gnome-shell mutter gdm3 plasma-workspace kwin-wayland sddm mesa-vulkan-drivers libegl-mesa0 'libmali-*' \
 		pipewire wireplumber librockchip-mpp1 librockchip-mpp-dev librockchip-vpu1 librga2 rockchip-vaapi libva2 mpv libmpv2 libplacebo387 libdvdread8t64 libgstreamer1.0-0 gstreamer1.0-plugins-good pro-updates ffmpeg chromium firefox linux-firmware bluez alsa-ucm-conf 2>/dev/null | sort
+	echo; echo "## outside apt (/usr/local/bin, recorded by Pro Updates)"; cat /var/lib/pro-updates/tools/yt-dlp.json; echo
 	echo; echo "## held"; apt-mark showhold
 	echo; echo "## pulseaudio present?"; dpkg -l 'pulseaudio*' 2>/dev/null | grep '^ii' || echo none
 } > /etc/pi-desktop-manifest.txt

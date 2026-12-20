@@ -56,7 +56,10 @@ f95014abe45cd72f8ee009c01ea25b2cab23df628b9f774ce75673bfc5ee743c  overlay/pidesk
 1fd591c646ab7d39be6192df18e9b31ad34f6321805580676ed3b749138eca84  overlay/pidesktop/debs/pipewire/pipewire-pulse_1.6.12-1~pd66_arm64.deb
 8c0f0dd507181864e36e68b9f5ef4183504f53caed60570b20738c97fa56850f  overlay/pidesktop/debs/pipewire/pipewire_1.6.12-1~pd66_arm64.deb
 b885c17147331023a7c80ebfa322a1b7eb096c9196def97a20c536ef5dfded44  overlay/pidesktop/debs/pipewire/wireplumber_0.5.18-1~pd55_arm64.deb
-63cf3e1592bf073c6621e347565a83380243bbf22159855b49c0368200cd54d2  overlay/pidesktop/debs/pro-updates/pro-updates_1.5.0_all.deb
+c4315f5d5a0d61fddfddd6d5b3def630e813eac3f8f25422e70b01ae256afd6a  overlay/pidesktop/debs/pro-updates/pro-updates_2.0.0_all.deb
+b43bcfe4fd430f7439fb9ad2bc01d5d0ea70846683166c22a9ccf5603f880d3b  overlay/pidesktop/tools/yt-dlp
+b02709ecd9366a5ae8364ca0c1dc3c5602202c78e09c1f6ebc7d2af0bd53f8a1  overlay/pidesktop/tools/yt-dlp.SHA2-256SUMS
+5568446942ec99b38fa2f5652596469ee40204d60cb050d595c0ada8e2bcdaf1  overlay/pidesktop/tools/yt-dlp.SHA2-256SUMS.sig
 e547f599698c5f7ab2e7ff716bdb22013275774b2c24b0e387f628b6c8257936  overlay/pidesktop/debs/rhythmbox/rhythmbox_3.5.1-1~pd3_arm64.deb
 8c06cd25d4d0edd1dec5af103620baf9505b5579555a0dd1be177ab8df8e9a83  overlay/pidesktop/firefox/ffmali/libpidesktop-ffmali.so.1
 6ae43aa0cd8313a78ba89c56d4b0a89406340ffb0dc6d0e2581cfe1fbf35c81e  overlay/pidesktop/gpu/libmali-hook.so.1.9.0
