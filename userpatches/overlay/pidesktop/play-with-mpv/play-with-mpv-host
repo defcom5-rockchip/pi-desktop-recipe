@@ -1,0 +1,58 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 defcom5-rockchip (Plaid Pi). See LICENSE in the recipe repository.
+"""Chrome native-messaging host for Plaid Pi's "Play with mpv" extension.
+
+Chrome starts this once per click and sends one message, {"url": "..."}. An http(s) URL
+is handed to mpv the way the desktop's mpv entry starts it (pseudo-GUI), after "--" so it
+is never read as an option; anything else is refused. The reply says whether mpv started.
+
+The address comes from a web page, so mpv checks certificates (this build's default is
+not to) and the streams a web playlist names may only be network ones (mpv 0.42 would
+open file:// segments of a web HLS playlist); both hold for that mpv window until it is
+closed. It runs in /, so yt-dlp reads no yt-dlp.conf from the folder the browser was
+started in (the user's own yt-dlp settings still apply). A video in a playlist (a
+YouTube address with "list=") opens the whole playlist, starting at that video.
+"""
+import json
+import struct
+import subprocess
+import sys
+from urllib.parse import urlsplit
+
+MAX_MESSAGE = 64 * 1024
+MPV = ["mpv", "--player-operation-mode=pseudo-gui", "--tls-verify=yes",
+       "--demuxer-lavf-o-add=protocol_whitelist=[http,https,tls,tcp,crypto,data,httpproxy]",
+       "--ytdl-raw-options-append=yes-playlist=", "--"]
+
+
+def read_url():
+    head = sys.stdin.buffer.read(4)
+    if len(head) != 4: return None
+    size = struct.unpack("=I", head)[0]
+    if not 0 < size <= MAX_MESSAGE: return None
+    try:
+        url = json.loads(sys.stdin.buffer.read(size)).get("url")
+        ok = url.isprintable() and url.startswith(("http://", "https://")) and urlsplit(url).hostname
+        return url if ok else None
+    except (ValueError, AttributeError, TypeError, RecursionError):
+        return None
+
+
+def main():
+    url = read_url()
+    started = False
+    if url:
+        try:
+            subprocess.Popen(MPV + [url], cwd="/", stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+            started = True
+        except OSError:
+            pass
+    reply = json.dumps({"ok": started}).encode()
+    sys.stdout.buffer.write(struct.pack("=I", len(reply)) + reply)
+    sys.stdout.buffer.flush()
+
+
+if __name__ == "__main__":
+    main()

@@ -47,6 +47,20 @@ VSCodium is the community build of VS Code with Microsoft's telemetry removed.
 Everything updates through Pro Updates (and the daily security updates install
 by themselves).
 
+Web videos in mpv: in Chrome or Chromium, right-click a link to a video (on
+YouTube, its thumbnail or title) and choose "Play link with mpv", or
+right-click the page and choose "Play page with mpv". The video opens in mpv's
+own window. A video in a playlist brings the whole playlist: > and < go to the
+next and previous video. Both entries are there once the browser has started.
+Chrome's Safety Check may list "Play with mpv" as not from the Chrome Web
+Store: it is Plaid Pi's own, so choose "Keep". YouTube also needs Deno, which
+Pro Updates offers to install.
+For Firefox, ff2mpv is the most reliable option: install the add-on from its
+Firefox Add-ons page (https://addons.mozilla.org/firefox/addon/ff2mpv/) and
+pair it with its native host client, a small helper program that its
+instructions install from a terminal
+(https://github.com/woodruffw/ff2mpv/wiki/Installation-on-Linux).
+
 
 3. Screen size and refresh rate
 -------------------------------

@@ -304,8 +304,9 @@ else
 fi
 install -d /etc/mpv
 install -m0644 -o root -g root "$OV"/etc/mpv/mpv.conf /etc/mpv/mpv.conf 2>/dev/null && log "mpv $(dpkg-query -W -f='${Version}' mpv) + /etc/mpv/mpv.conf (audio sync, bilinear chroma; hwdec decided below)"
-# Started from the menu or a drop, mpv runs in pseudo-gui mode, whose idle=once quits the moment a load fails — a dropped file
-# that can't be opened closes the window with no explanation (KDE 5B card 2026-11-01, smb:// drops). idle=yes keeps the window;
+# Started from the menu or a drop, mpv runs in pseudo-gui mode, whose idle=once (before mpv 0.42) quits the moment a load fails —
+# a dropped file that can't be opened closes the window with no explanation (KDE 5B card 2026-11-01, smb:// drops). idle=yes
+# (pseudo-gui's own default from 0.42) keeps the window;
 # the OSD text comes from /etc/mpv/scripts/pidesktop-netpath.lua. A runtime set from a script is not honoured, so it goes on the
 # command line: a copy of the package's desktop entry under /usr/local/share/applications overrides the package's one.
 if [[ -f /usr/share/applications/mpv.desktop ]]; then
@@ -460,6 +461,22 @@ install -Dm0644 -o root -g root "$OV"/usr/local/share/applications/google-chrome
 [[ $PDDE == kde ]] && sed -i 's/^Icon=web-browser$/Icon=applications-internet/' /usr/local/share/applications/google-chrome.desktop
 install -Dm0644 -o root -g root "$OV"/usr/share/polkit-1/actions/org.pidesktop.install-chrome.policy /usr/share/polkit-1/actions/org.pidesktop.install-chrome.policy
 dpkg -s google-chrome-stable >/dev/null 2>&1 && warn "google-chrome-stable is installed in the image — it must not be shipped" || log "chrome: not shipped; first-run installer launcher in place"
+# Play with mpv (2026-12-20): "Play link with mpv" and "Play page with mpv" in Chrome's and Chromium's right-click menu. Our
+# extension and its native-messaging host (overlay play-with-mpv/README); the CRX is a build input. Neither browser is in
+# the KDE image: on Linux both install an extension named in their external-extensions folder the next time they start,
+# without asking, so the files wait for the first-click installers. Only that extension may start the host
+# (allowed_origins). Chromium's folder is /usr/lib/chromium/extensions, never /usr/share/chromium/extensions: the package's
+# /etc/chromium.d/extensions loads everything there as an unpacked extension ("Error Loading Extension", 2026-12-20).
+# Firefox: the How-To recommends ff2mpv, which the user installs (not shipped: its licence adds a ban on military and
+# law-enforcement use, so it is not an open-source licence).
+pwm_id=cihmpeffgnpamhpalnjcbphmejfmgcgb; pwm_host=io.github.defcom5_rockchip.play_with_mpv
+install -Dm0755 -o root -g root "$OV"/play-with-mpv/play-with-mpv-host /usr/libexec/pi-desktop/play-with-mpv-host \
+	&& install -Dm0644 -o root -g root "$OV"/play-with-mpv/play-with-mpv.crx /usr/share/pi-desktop/chrome/play-with-mpv.crx \
+	&& install -Dm0644 -o root -g root "$OV"/play-with-mpv/$pwm_host.json /etc/opt/chrome/native-messaging-hosts/$pwm_host.json \
+	&& install -Dm0644 -o root -g root "$OV"/play-with-mpv/$pwm_host.json /etc/chromium/native-messaging-hosts/$pwm_host.json \
+	&& install -Dm0644 -o root -g root "$OV"/play-with-mpv/$pwm_id.json /usr/share/google-chrome/extensions/$pwm_id.json \
+	&& install -Dm0644 -o root -g root "$OV"/play-with-mpv/$pwm_id.json /usr/lib/chromium/extensions/$pwm_id.json \
+	&& log "Play with mpv: extension $pwm_id and its host, for Chrome and Chromium" || warn "Play with mpv: a file is missing"
 
 # ---------------------------------------------------------------- apps that install on first click (test9, 2026-10-02)
 # The image left Armbian's "full" desktop tier (DESKTOP_TIER=mid) to get under GitHub's 2 GiB release-file limit: test8 was

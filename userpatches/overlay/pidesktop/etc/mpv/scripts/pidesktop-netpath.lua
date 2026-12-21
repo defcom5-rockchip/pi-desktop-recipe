@@ -5,7 +5,8 @@
 --     desktop's own FUSE bridge (kio-fuse on KDE, GVFS on GNOME) through /usr/local/bin/pidesktop-local-path.
 --     Such a path is read a little at a time, so the OSD suggests the Network Drive, which reads well ahead.
 --  2. When a load fails, say what went wrong on the OSD. (Keeping the window open is the desktop entry's job: it starts mpv
---     with --idle=yes, because pseudo-gui's idle=once quits on a failed load and a runtime change of idle is not honoured.)
+--     with --idle=yes, because before mpv 0.42 pseudo-gui's idle=once quit on a failed load, and a runtime change of idle
+--     is not honoured.)
 --     A kio-fuse path fails to open when the file manager has not been given that share's password (KIO cannot ask
 --     through FUSE; the kernel reports EPERM), so for network drops the message points at the Network Drive.
 --     mpv has already cleared "path" by the time end-file fires, so the name is remembered from the on_load hook.
@@ -18,6 +19,13 @@ mp.add_hook("on_load", 50, function()
     last_url, last_is_net = url, false
     local scheme = url:match("^([%a][%w+.-]*)://")
     if not scheme or not schemes[scheme:lower()] then return end
+    -- Only an address the user opened, or an entry of a playlist that is a local file or on a share. Not an entry of a
+    -- playlist fetched from the web or from an FTP server, which can be as public as a web server (mpv refuses such entries
+    -- itself, but this hook runs first, and the file bridge would connect to them), nor an address another hook (yt-dlp)
+    -- put in place of the one opened.
+    local pl = mp.get_property("playlist-path", ""):match("^([%a][%w+.-]*)://")
+    pl = pl and pl:lower()
+    if url ~= mp.get_property("path") or (pl and (not schemes[pl] or pl == "ftp" or pl == "ftps")) then return end
     last_is_net = true
     local r = mp.command_native({ name = "subprocess", playback_only = false, capture_stdout = true,
                                   args = { "/usr/local/bin/pidesktop-local-path", url } })

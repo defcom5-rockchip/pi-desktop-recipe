@@ -26,3 +26,5 @@ userpatches/overlay/pidesktop/tools/
 # the two guides, fetched like the other inputs
 userpatches/overlay/pidesktop/pure-audio/Pure-Audio-Guide.pdf
 userpatches/overlay/pidesktop/usr/share/doc/pi-desktop/Playing-DVDs-and-Blu-rays.pdf
+# the Play with mpv extension, packed and signed (its source is next to it, in git)
+userpatches/overlay/pidesktop/play-with-mpv/play-with-mpv.crx

@@ -49,6 +49,11 @@ Comment:
     meriyah 7.4.2 (ISC, Copyright (c) 2019 and later, KFlash and others); their full notices are inside the file
     (yt_dlp_ejs/yt/solver/lib.min.js). Pro Updates keeps it current. Deno is not part of this image: Pro Updates
     offers to download it from Deno's own release.
+  * Play with mpv, "Play link with mpv" and "Play page with mpv" in the right-click menu of Chrome and Chromium: the
+    extension (/usr/share/pi-desktop/chrome/play-with-mpv.crx, a zip of its source behind a signed header)
+    and its native-messaging host (/usr/libexec/pi-desktop/play-with-mpv-host): GPL-3.0-or-later, Plaid Pi's. Source:
+    userpatches/overlay/pidesktop/play-with-mpv/ in the recipe repository. ff2mpv, which the How-To recommends for
+    Firefox, is not part of this image.
   * Pure Audio (7.0), the headless music mode: its player and phone page (/usr/local/bin/pure-audio-player), the
     pure-audio command, its tune script, systemd units and polkit rule, and its guide
     (/usr/share/doc/pure-audio/Pure-Audio-Guide.pdf): MIT, by the Plaid Pi maintainer. Licence text in

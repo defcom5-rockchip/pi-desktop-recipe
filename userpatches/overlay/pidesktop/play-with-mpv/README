@@ -1,0 +1,72 @@
+Play with mpv
+=============
+
+"Play link with mpv" (right-click a link) and "Play page with mpv" (right-click the page) in Google Chrome and
+Chromium. The extension sends the address to a native-messaging host, which starts mpv with it. mpv's yt-dlp
+hook does the rest (YouTube also needs Deno, which Pro Updates offers). Not related to the Chrome Web Store
+extension of the same name.
+
+Files, and where customize-image.sh installs them:
+
+  extension/              the extension's source: Manifest V3, permissions contextMenus and nativeMessaging.
+                          Not installed as such; the CRX is built from it.
+  play-with-mpv.crx       the packed and signed extension, a build input (fetch-inputs.sh)
+                          -> /usr/share/pi-desktop/chrome/play-with-mpv.crx
+  play-with-mpv-host      the native-messaging host (Python)
+                          -> /usr/libexec/pi-desktop/play-with-mpv-host
+  io.github.defcom5_rockchip.play_with_mpv.json
+                          registers the host, for this extension only (allowed_origins)
+                          -> /etc/opt/chrome/native-messaging-hosts/ and /etc/chromium/native-messaging-hosts/
+  cihmpeffgnpamhpalnjcbphmejfmgcgb.json
+                          tells the browser to install the CRX
+                          -> /usr/share/google-chrome/extensions/ and /usr/lib/chromium/extensions/
+  test-host.py            tests the host with a stand-in mpv: python3 -I test-host.py
+
+On Linux, Chrome and Chromium install an extension named in their external-extensions folder the next time they
+start, without asking. Neither browser is in the KDE image: the files wait for the first-click installers.
+Chromium reads two such folders, /usr/share/chromium/extensions and the one next to its program,
+/usr/lib/chromium/extensions; the second is used here. Its package passes every entry of the first to
+--load-extension as an unpacked extension (/etc/chromium.d/extensions), so a file there opens an "Error Loading
+Extension" dialog at every start.
+
+Chrome's Safety Check lists the extension as not from the Chrome Web Store and offers to remove it; it is Plaid
+Pi's own, so "Keep" is the answer. A browser profile from which it was removed keeps it removed, later versions
+included; a new profile gets it again.
+
+The host reads one message of at most 64 KiB. It accepts only an address that starts with http:// or https://,
+has a host name and contains no control or other unprintable characters, and starts
+"mpv --player-operation-mode=pseudo-gui --tls-verify=yes --demuxer-lavf-o-add=protocol_whitelist=[...]
+--ytdl-raw-options-append=yes-playlist= -- <address>"
+in the root folder, detached from the browser. The address comes from a web page, so mpv checks certificates
+(Plaid Pi's mpv build does not by default), a web playlist may name only network streams (mpv 0.42 would open
+file:// segments of a web HLS playlist), and a video in a playlist (a YouTube address with list=) opens the whole
+playlist, starting at that video. These options hold for that mpv window until it is closed, also for a file
+dropped on it later. Started in the root folder, yt-dlp reads no yt-dlp.conf from the folder the browser was
+started in; the user's own and the system's yt-dlp settings (~/.config/yt-dlp, ~/yt-dlp.conf, /etc/yt-dlp.conf)
+apply as they do in a terminal. The host refuses anything else and starts nothing; its reply says whether mpv
+started (the extension does not show it). mpv, FFmpeg and yt-dlp then work on media the web page chose, outside
+the browser's sandbox, as they do for any address opened in mpv.
+
+The extension ID is the first 16 bytes of the SHA-256 of the signing key's public half, written with the letters
+a to p. The private key is not in this repository.
+
+Building the CRX, with Chrome's own packer:
+  google-chrome --pack-extension=extension --pack-extension-key=<private key .pem>
+It writes extension.crx next to the folder; it becomes play-with-mpv.crx here, and its SHA-256 goes into
+userpatches/INPUTS.sha256. A new version needs "version" in extension/manifest.json and "external_version" in
+cihmpeffgnpamhpalnjcbphmejfmgcgb.json raised together, and the same key. A version that asks for a new permission
+is installed disabled until the user approves it.
+
+Packing with another key gives another ID: then rename cihmpeffgnpamhpalnjcbphmejfmgcgb.json, change
+allowed_origins in the host's JSON file and pwm_id in customize-image.sh to the new ID.
+
+Checking the CRX against the source: a CRX is a signed header followed by a zip archive.
+"unzip -d check play-with-mpv.crx" warns about the extra bytes in front, then gives exactly the two files in
+extension/, byte for byte.
+
+Firefox: the KDE How-To recommends ff2mpv (https://addons.mozilla.org/firefox/addon/ff2mpv/ and its native
+client, https://github.com/woodruffw/ff2mpv/wiki/Installation-on-Linux), which the user installs. Plaid Pi does
+not include it: its licence (LICENSE in its repository) is MIT with an added ban on military and law-enforcement
+use, so it is not an open-source licence.
+
+Licence: GPL-3.0-or-later (LICENSE in the repository root).

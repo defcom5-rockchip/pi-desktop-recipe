@@ -1,0 +1,7 @@
+{
+  "name": "io.github.defcom5_rockchip.play_with_mpv",
+  "description": "Plaid Pi's Play with mpv: starts mpv for one http(s) link",
+  "path": "/usr/libexec/pi-desktop/play-with-mpv-host",
+  "type": "stdio",
+  "allowed_origins": ["chrome-extension://cihmpeffgnpamhpalnjcbphmejfmgcgb/"]
+}
