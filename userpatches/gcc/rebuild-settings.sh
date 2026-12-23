@@ -1,5 +1,5 @@
 #!/bin/bash
-# Rebuild Pi-Desktop's patched GNOME Settings (gnome-control-center 1:50.3-0ubuntu0.2+pd3.4) with the Plaid Pi
+# Rebuild Pi-Desktop's patched GNOME Settings (gnome-control-center 1:50.3-0ubuntu0.3+pd3.5) with the Plaid Pi
 # Screensaver wording. Builds in an Ubuntu 26.04 "workshop" folder (/srv/pd3-build) and creates it first if it isn't
 # there (first run ~10 min: download + build; later runs ~2 min). Where the workshop lives:
 #   Plaid booted from SD  -> on the spare eMMC (mounted for the build, unmounted at the end; its OS is not changed)
@@ -12,7 +12,7 @@ set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 exec > >(tee "$HERE/rebuild-settings.log") 2>&1
 PATCH="$HERE/pidesktop-power-screensaver.patch"
-UBU="1:50.3-0ubuntu0.2"; VER="$UBU+pd3.4"
+UBU="1:50.3-0ubuntu0.3"; VER="$UBU+pd3.5"
 M=/mnt/emmc; C=$M/srv/pd3-build; SRC=/root/gcc/gnome-control-center-50.3; DEV=/dev/mmcblk0p1
 MIRROR=http://ports.ubuntu.com/ubuntu-ports
 [[ -f $PATCH ]] || { echo "E: $PATCH missing"; exit 1; }
@@ -55,6 +55,9 @@ chroot $C /bin/bash -c "set -e -o pipefail; export LC_ALL=C.UTF-8 DEBIAN_FRONTEN
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends devscripts quilt equivs dpkg-dev fakeroot libdistro-info-perl ca-certificates >/dev/null
 apt-get build-dep -y -qq gnome-control-center=$UBU >/dev/null
+# the source folder has the same name for every Ubuntu revision: a folder from another revision is moved aside, or the old
+# source would be built under the new version number (2026-12-23: +pd3.5 first came out as 0ubuntu0.2 source)
+if [ -d $SRC ] && [ \"\$(sed -n 's/^gnome-control-center (\\([^)+]*\\)).*/\\1/p' $SRC/debian/changelog | head -1)\" != '$UBU' ]; then mv $SRC $SRC.old-\$(date +%Y%m%d%H%M%S); rm -f /root/gcc/*.dsc /root/gcc/*.debian.tar.*; fi
 if [ ! -d $SRC ]; then cd /root/gcc && apt-get source -qq gnome-control-center=$UBU; fi
 echo \"source: \$(cd $SRC && dpkg-parsechangelog -S Version | sed 's/+pd3.*//')\"" || { echo "E: preparing the workshop failed"; exit 1; }
 

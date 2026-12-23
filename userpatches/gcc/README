@@ -1,7 +1,8 @@
-# gnome-control-center 1:50.3-0ubuntu0.2 patch for Pi-Desktop (current build: +pd3.4)
+# gnome-control-center 1:50.3-0ubuntu0.3 patch for Pi-Desktop (current build: +pd3.5)
 Power panel: a "Screensaver" group replaces Automatic Screen Blank. Text: "Plaid Pi uses a screensaver instead of
 blanking the screen." (+pd3.4, 2026-09-26; +pd3.2 said the display could not resume at 4K@120 Hz — fixed by kernel
-patches 0010/0011, wording changed.)
+patches 0010/0011, wording changed. +pd3.5, 2026-12-23: the same patch on Ubuntu's 1:50.3-0ubuntu0.3, which adds
+fingerprint login for non-local accounts.)
 
 Rebuild on an Orange Pi 5B booted from SD, with a spare eMMC: copy pidesktop-power-screensaver.patch and
 rebuild-settings.sh into one folder and run `sudo bash rebuild-settings.sh`. It creates an Ubuntu 26.04 build root at
