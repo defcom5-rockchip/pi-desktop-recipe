@@ -1,4 +1,4 @@
-Plaid Pi 8.5 - Quick How-To
+Plaid Pi 9.0 - Quick How-To
 ===========================
 
 
