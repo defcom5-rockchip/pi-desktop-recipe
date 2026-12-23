@@ -1416,4 +1416,9 @@ apt-get clean
 # our apt-get update above filled it. Empty it (first boot's apt update regenerates it).
 find /var/lib/apt/lists -type f ! -name lock -delete 2>/dev/null
 find /var/cache/apt -type f -delete 2>/dev/null   # framework pre-flights tolerate at most 1 file here too
+# Machine ID (found 2026-12-21): the framework empties /etc/machine-id and removes /var/lib/dbus/machine-id before this
+# script, but a package set up here makes the D-Bus file again. Left in place, systemd copies it into the empty
+# /etc/machine-id at first boot and every board flashed from this image has the same ID. Each board makes its own now.
+rm -f /var/lib/dbus/machine-id
+: > /etc/machine-id
 exit 0
