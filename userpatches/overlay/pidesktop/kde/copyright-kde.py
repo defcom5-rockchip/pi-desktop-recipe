@@ -12,7 +12,8 @@ def sub(old, new, regex=False):
     if n != 1:
         sys.exit(f"copyright-kde: anchor found {n} times: {old[:60]!r}")
     s = re.sub(old, new, s, count=1, flags=re.S) if regex else s.replace(old, new, 1)
-sub("the two Files add-ons, the Network Drive window", "the Dolphin Network Drive menu, the Network Drive window")
+sub("the three Files add-ons, the Network Drive window",
+    "the two Dolphin service menus (Add as Network Drive, Play DVD or Blu-ray), the Network Drive window")
 sub("(the Plaid wallpaper, the penguin screensaver clip and still, the tartan", "(the Plaid wallpaper, the tartan")
 sub("rebuilt or patched (sources in the recipe repository): gnome-control-center (+pd3),\n    Rhythmbox 3.5.1,",
     "rebuilt or patched (sources in the recipe repository):\n    Rhythmbox 3.5.1,")

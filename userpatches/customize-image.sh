@@ -583,8 +583,12 @@ elif apt-get install -y -qq --no-install-recommends python3-nautilus >/dev/null 
 		/usr/share/nautilus-python/extensions/pidesktop-open-terminator.py && log "Files: Open in Terminator add-on"
 	install -Dm0644 -o root -g root "$OV"/usr/share/nautilus-python/extensions/pidesktop-netdrive.py \
 		/usr/share/nautilus-python/extensions/pidesktop-netdrive.py && log "Files: Add as Network Drive add-on"
+	# "Play DVD or Blu-ray" on folders, as Dolphin's service menu on KDE (9.0, the two editions alike): hands the folders to
+	# cinemosk-play, which finds the disc copy inside.
+	install -Dm0644 -o root -g root "$OV"/usr/share/nautilus-python/extensions/pidesktop-play-disc.py \
+		/usr/share/nautilus-python/extensions/pidesktop-play-disc.py && log "Files: Play DVD or Blu-ray add-on"
 else
-	warn "python3-nautilus install failed — no Open in Terminator or Add as Network Drive in Files"
+	warn "python3-nautilus install failed — no Open in Terminator, Add as Network Drive or Play DVD or Blu-ray in Files"
 fi
 # Terminator look (approved live 2026-09-26): navy/cream/orange Plaid palette, Ubuntu Sans Mono 13, window 1480x1040 =
 # 147 cols, room for the fastfetch greeting (97 columns wide; its info column starts at column 42). Replaces the
