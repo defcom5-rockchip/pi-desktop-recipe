@@ -835,11 +835,13 @@ grep -q pidesktop-set-hostname "$_fl" 2>/dev/null && bash -n "$_fl" && log "firs
 # boards, PipeWire and HCI error-free, coex params loaded (2026-11-01). The wizard has just offered Wi-Fi: if no network was set
 # up and a wired connection is in use, switch the radio off and say so. The network icon turns it back on at any time.
 if [[ -f $_fl ]] && ! grep -q pidesktop-wifi-radio "$_fl"; then
-	sed -i '/^\t\techo -e ".*Now starting desktop environment via \${desktop_dm}/i\
-\t\t# pidesktop-wifi-radio: Plaid Pi — a searching Wi-Fi radio makes Bluetooth audio stutter; off when wired and no Wi-Fi network was set up\
-\t\tif command -v nmcli >/dev/null \&\& [ "$(nmcli -t radio wifi 2>/dev/null)" = enabled ] \&\& ! nmcli -t -f TYPE con show 2>/dev/null | grep -q "^802-11-wireless" \&\& nmcli -t -f TYPE con show --active 2>/dev/null | grep -q "^802-3-ethernet"; then\
-\t\t\tnmcli radio wifi off \&\& echo -e "\\nWi-Fi switched off: no Wi-Fi network was set up and the wired connection is in use (a searching Wi-Fi radio makes Bluetooth audio stutter). The network icon turns it back on at any time."\
-\t\tfi\
+	# Before armbian-firstlogin's per-display-manager block (its comment line "rpardini: hacks per-dm"), so the step runs for
+	# GDM (5B, GNOME) as well as SDDM: until 2026-12-23 it was inserted before an SDDM-only line and never ran on GNOME.
+	sed -i '/^\t# rpardini: hacks per-dm/i\
+\t# pidesktop-wifi-radio: Plaid Pi — a searching Wi-Fi radio makes Bluetooth audio stutter; off when wired and no Wi-Fi network was set up\
+\tif command -v nmcli >/dev/null \&\& [ "$(nmcli -t radio wifi 2>/dev/null)" = enabled ] \&\& ! nmcli -t -f TYPE con show 2>/dev/null | grep -q "^802-11-wireless" \&\& nmcli -t -f TYPE con show --active 2>/dev/null | grep -q "^802-3-ethernet"; then\
+\t\tnmcli radio wifi off \&\& echo -e "\\nWi-Fi switched off: no Wi-Fi network was set up and the wired connection is in use (a searching Wi-Fi radio makes Bluetooth audio stutter). The network icon turns it back on at any time."\
+\tfi\
 ' "$_fl"
 fi
 grep -q pidesktop-wifi-radio "$_fl" 2>/dev/null && bash -n "$_fl" && log "first login: Wi-Fi radio off when wired and no Wi-Fi network set up" || warn "first login: Wi-Fi radio step NOT inserted (armbian-firstlogin changed?)"
