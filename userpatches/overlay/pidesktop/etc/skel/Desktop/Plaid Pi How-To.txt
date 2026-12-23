@@ -44,6 +44,20 @@ VSCodium is the community build of VS Code with Microsoft's telemetry removed.
 Everything updates through Pro Updates (and the daily security updates install
 by themselves).
 
+Web videos in mpv: in Chrome or Chromium, right-click a link to a video (on
+YouTube, its thumbnail or title) and choose "Play link with mpv", or
+right-click the page and choose "Play page with mpv". The video opens in mpv's
+own window. A video in a playlist brings the whole playlist: > and < go to the
+next and previous video. Both entries are there once the browser has started.
+Chrome's Safety Check may list "Play with mpv" as not from the Chrome Web
+Store: it is Plaid Pi's own, so choose "Keep". YouTube also needs Deno, which
+Pro Updates offers to install.
+For Firefox, ff2mpv is the most reliable option: install the add-on from its
+Firefox Add-ons page (https://addons.mozilla.org/firefox/addon/ff2mpv/) and
+pair it with its native host client, a small helper program that its
+instructions install from a terminal
+(https://github.com/woodruffw/ff2mpv/wiki/Installation-on-Linux).
+
 
 3. Screen scaling (how big everything looks)
 --------------------------------------------
@@ -97,5 +111,49 @@ WiiM speakers have a receive buffer of their own: in WiiM Home, Browse >
 "Manage" (or "Customize") next to Source Input > the ... on the Bluetooth tile >
 Playback Latency. 300 ms played every test here without a hiccup at the
 highest-quality SBC setting; higher values are not better.
+
+
+6. Films, DVDs and Blu-ray discs
+--------------------------------
+mpv is the film player. Cinemosk (in the app grid: press the Super key and type
+Cinemosk) sets how films smaller than the screen are enlarged - Smooth,
+Balanced or Sharp - and shows what each choice costs. It also has the DVD
+picture switches: banding clean-up, filling the screen for letterboxed discs,
+and even motion for 24 fps films on 120 Hz screens. In mpv, Alt+C overrides the
+choice for the film's folder, Alt+M shows the meter and Alt+F toggles the fill.
+
+A disc in a DVD or Blu-ray drive: open Cinemosk and choose "Play the disc in
+the drive". A DVD starts in its own menu: the arrow keys, Enter and the mouse
+work the menu, and Ctrl+M returns to it from the film. Bought DVDs are
+encrypted, and the library that reads them cannot be included in Plaid Pi: the
+first time, you are offered to have it built on this computer (Ubuntu's
+libdvd-pkg downloads the source and compiles it; you are asked for your
+password). "Disc support" at the bottom of Cinemosk shows what is installed,
+and adds Java for Blu-ray menus that are written in Java. Blu-ray discs play
+with their menus; the region is set from your time zone. Plaid Pi includes
+nothing to decrypt commercial DRM Blu-rays. "Playing DVDs and
+Blu-rays.pdf" in your Documents folder has the steps and the keys. An audio
+CD or a blank disc is not played this way;
+a data disc with copied films on it opens like any folder (below).
+
+A DVD or Blu-ray copied to a folder (VIDEO_TS or BDMV inside) plays from the
+folder: right-click it in Files > "Play DVD or Blu-ray", or double-click its
+VIDEO_TS.IFO, or use "Play a DVD or Blu-ray folder" in Cinemosk. mpv starts the
+longest title (Ctrl+M shows a DVD's menu) and switches its deinterlacer on for
+discs opened this way. DVD-Audio support is built into this mpv (dvda://).
+
+7. Pure Audio: music to your amplifier, bit-perfect
+---------------------------------------------------
+Pure Audio closes the desktop and plays your music to a USB DAC (an
+amplifier's USB input, or a USB-to-optical adapter) from a copy in memory,
+with no volume change and no resampling when the DAC takes the file's rate;
+the phone page says when something had to change. You choose
+and control the music from your phone. First add your NAS music folder
+(NFS), in a terminal:  pure-audio share NAS:/volume1/Music
+Then open Pure Audio from the app grid (press the Super key and type Pure
+Audio): it shows the address to open on your phone
+(http://<this computer>:8930/). The phone page has Desktop (back to the
+desktop), Restart and Shut down. "Pure Audio Guide.pdf" in your Documents
+folder has every step, with pictures.
 
 More help: https://github.com/defcom5-rockchip/pi-desktop
