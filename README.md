@@ -74,6 +74,7 @@ at build time, or is a pre-built input attached to a GitHub release of this repo
 | `userpatches/overlay/pidesktop/tools/` | The yt-dlp nightly and its signed checksum list, fetched like the `.deb` inputs (see `SOURCES.md` for refreshing them). |
 | `userpatches/INPUTS.sha256` | Checksums of the 71 pre-built inputs, with the path each one belongs at under `userpatches/`. |
 | `fetch-inputs.sh` | Downloads the pre-built inputs into place and verifies them. |
+| `framework/config/sources/git_sources.json` | Pins Armbian's firmware repository (`armbian/firmware`, branch master) to commit `316863bcae02ba6829e65f479e35cac8ebf4d657` (2026-12-12), the commit 8.5's firmware package was built from, so the image's `armbian-firmware` package does not follow later commits by itself (9.0). It is the framework's own pin file: copy it to `config/sources/` in the framework checkout (step 2 below); without it the build takes the firmware repository's newest commit. |
 | `kernel-config/config-6.1.191-vendor-rk35xx` | `/boot/config-6.1.191-vendor-rk35xx` of the 9.0 release image, the same file as 8.5's and 8.0's (the config the shipped kernel was actually built with; the 6.5, 7.0 and 7.5 images differ in one line, `# CONFIG_DRM_VGEM is not set`). `config-6.1.189-vendor-rk35xx` is the 5.0–6.0 kernel's, `config-6.1.172-vendor-rk35xx` the 4.0 kernel's. |
 | `manifest/packages-9.0-kde.tsv` | `dpkg-query -W` of the 9.0 release image (Orange Pi 5 Plus, KDE), read from the image file: every package installed in the image, with its version. `packages-8.0-kde.tsv`, `packages-7.5-kde.tsv`, `packages-7.0-kde.tsv`, `packages-6.5-kde.tsv`, `packages-6.0.tsv` (5B, GNOME), `packages-6.0-kde.tsv`, `-5.5`, `-5.0` and `-4.0` are the earlier lists. |
 | `manifest/apt-sources-9.0-kde.txt` | `apt-cache policy` over the 9.0 release image's own sources, pins and package lists, as built: the archives and pins the image updates from (the earlier releases' lists sit next to it). |
@@ -103,6 +104,7 @@ internals (`armbian_kernel_config` option arrays, `apt_find_upstream_package_ver
    ```sh
    git clone -b orangepi5-plus https://github.com/defcom5-rockchip/pi-desktop-recipe.git
    cp -r pi-desktop-recipe/userpatches .          # into the armbian-build checkout
+   cp pi-desktop-recipe/framework/config/sources/git_sources.json config/sources/   # firmware pin (9.0)
    (cd pi-desktop-recipe && ./fetch-inputs.sh)    # downloads about 110 MB into pi-desktop-recipe/userpatches/…
    cp -r pi-desktop-recipe/userpatches .          # …so copy again, or run fetch-inputs.sh with the copy
    ```
