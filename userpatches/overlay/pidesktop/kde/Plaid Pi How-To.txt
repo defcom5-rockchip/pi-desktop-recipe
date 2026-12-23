@@ -111,6 +111,12 @@ clean-up, filling the screen for letterboxed discs, and even motion for 24 fps
 films on 120 Hz screens. In mpv, Alt+C overrides the choice for the film's
 folder, Alt+M shows the meter and Alt+F toggles the fill.
 
+4K video, and HDR video, at more than 30 frames a second plays through KDE's
+own video path instead of mpv's picture renderer, so it keeps up on this
+board. KDE then scales the picture to the screen and maps HDR to it, and
+Cinemosk's choices and mpv's picture settings do not apply to those videos.
+To play one with mpv's renderer: mpv --vo=gpu-next followed by the file.
+
 A disc in a DVD or Blu-ray drive: open Cinemosk and choose "Play the disc in
 the drive". A DVD starts in its own menu: the arrow keys, Enter and the mouse
 work the menu, and Ctrl+M returns to it from the film. Bought DVDs are

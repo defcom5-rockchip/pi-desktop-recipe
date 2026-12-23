@@ -319,6 +319,19 @@ fi
 install -Dm0644 -o root -g root "$OV"/etc/mpv/scripts/pidesktop-netpath.lua /etc/mpv/scripts/pidesktop-netpath.lua
 install -Dm0755 -o root -g root "$OV"/usr/local/bin/pidesktop-local-path /usr/local/bin/pidesktop-local-path
 [[ -f /etc/mpv/scripts/pidesktop-netpath.lua && -x /usr/local/bin/pidesktop-local-path ]] && log "mpv: network-drop script + path helper installed" || warn "mpv: network-drop script/helper missing"
+# 4K and HDR video above 30 fps through the zero-copy output (9.0, KDE only). On Mesa's Panthor driver mpv's default
+# renderer (gpu-next) cannot draw HDR in time (its HDR pass takes 20-23 ms a frame, the budget at 60 fps is 16.7 ms);
+# vo=dmabuf-wayland with the decoder queue drops under 1 %. It needs rockchip-vaapi 7.5.0 or later: before it, 10-bit
+# pictures through that output showed two frames at once (KI-34). The script decides per file and checks for KDE on
+# Wayland itself; how to turn it off is in its header.
+if [[ $PDDE == kde ]]; then
+	if dpkg --compare-versions "$(dpkg-query -W -f='${Version}' rockchip-vaapi 2>/dev/null)" ge 7.5.0-1; then
+		install -Dm0644 -o root -g root "$OV"/etc/mpv/scripts/pidesktop-fastvo.lua /etc/mpv/scripts/pidesktop-fastvo.lua
+		[[ -f /etc/mpv/scripts/pidesktop-fastvo.lua ]] && log "mpv: 4K and HDR above 30 fps through dmabuf-wayland (pidesktop-fastvo.lua)" || warn "mpv: pidesktop-fastvo.lua missing"
+	else
+		warn "mpv: pidesktop-fastvo.lua NOT installed: rockchip-vaapi is older than 7.5.0 (KI-34)"
+	fi
+fi
 # Cinemosk (2026-11-13): the app (Python + GTK4/libadwaita) lets the viewer choose how mpv scales films that don't match the
 # screen (4K on a 1080p screen, 720p on a 4K screen) with the measured dropped frames and GPU use beside each choice, and
 # writes ~/.config/mpv/script-opts/cinemosk.conf; the mpv script applies it per film (Alt+c per-folder override, Alt+m meter).

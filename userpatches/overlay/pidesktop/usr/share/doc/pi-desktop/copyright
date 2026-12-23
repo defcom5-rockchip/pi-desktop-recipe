@@ -10,6 +10,7 @@ Comment:
  What Plaid Pi adds to the image, and the licence of each part:
  .
   * Plaid Pi's own programs and scripts (/usr/local/bin/pidesktop-*, /usr/local/sbin/pidesktop-*,
+    the mpv script that picks the zero-copy output for 4K and HDR video (/etc/mpv/scripts/pidesktop-fastvo.lua, KDE edition),
     Cinemosk, the picture-settings app (/usr/local/bin/cinemosk) with its mpv script (/etc/mpv/scripts/pidesktop-cinema.lua)
     and disc launcher (/usr/local/bin/cinemosk-play) with its guide (/usr/share/doc/pi-desktop/Playing-DVDs-and-Blu-rays.pdf;
     source: userpatches/docs/ in the recipe repository),
