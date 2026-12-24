@@ -7,6 +7,7 @@ from PIL import Image, ImageDraw, ImageFont
 W, H = 36, 18                       # terminal cells -> pixel grid 36 x 36 (square pixels)
 PW, PH = W, 2 * H
 OUT = sys.argv[1] if len(sys.argv) > 1 else 'plaid.ans'
+WORD = sys.argv[2] if len(sys.argv) > 2 else 'PLAID PI'   # the edition's name: PLAID PI (5B, 5), PLAID PI PLUS (5 Plus)
 def hx(s): return np.array([int(s[i:i+2], 16) for i in (1, 3, 5)], dtype=float)
 CHAR, ORNG, CREAM, BLUE = '#1C1B1A', '#E85020', '#F3E2B8', '#21418C'
 # sett from the pivot (centre thread) outward: thread colour, count — mirrored about the centre
@@ -40,7 +41,7 @@ def sgr(fg, bg): return f'\x1b[38;2;{fg[0]};{fg[1]};{fg[2]}m\x1b[48;2;{bg[0]};{b
 lines = [''.join(sgr(px[2*r, c], px[2*r+1, c]) for c in range(W)) + '\x1b[0m' for r in range(H)]
 def centre(s): return ' ' * max(0, (W - len(s)) // 2) + s
 lines.append('')
-lines.append(f'\x1b[1;38;2;232;80;32m{centre("PLAID PI")}\x1b[0m')
+lines.append(f'\x1b[1;38;2;232;80;32m{centre(WORD)}\x1b[0m')
 open(OUT, 'w').write('\n'.join(lines) + '\n')
 # PNG preview of the swatch (10x) so it can be eyeballed without a terminal
 Image.fromarray(px.astype('uint8')).resize((PW * 12, PH * 12), Image.NEAREST).save(OUT.rsplit('.', 1)[0] + '-preview.png')

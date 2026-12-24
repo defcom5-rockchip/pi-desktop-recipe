@@ -1288,7 +1288,9 @@ if dpkg -s pipewire-libcamera >/dev/null 2>&1 && ! dpkg -s pipewire-libcamera 2>
 fi
 # (6) Plaid terminal greeting: fastfetch with the tartan pi logo on interactive shells
 apt-get install -y -qq --no-install-recommends fastfetch >/dev/null 2>&1 || true
-install -Dm0644 "$OV"/fastfetch/plaid.ans /usr/share/pi-desktop/fastfetch/plaid.ans
+# the logo's wordmark names the edition: PLAID PI PLUS on the 5 Plus (plaid-plus.ans), PLAID PI on the others
+LOGO=plaid.ans; [[ ${BOARD:-} == orangepi5-plus ]] && LOGO=plaid-plus.ans
+install -Dm0644 "$OV/fastfetch/$LOGO" /usr/share/pi-desktop/fastfetch/plaid.ans
 install -Dm0644 "$OV"/fastfetch/config.jsonc /etc/fastfetch/config.jsonc
 # the greeting's footer names the board: "ORANGE PI 5B" in the overlay, the Orange Pi 5 build says "ORANGE PI 5", the
 # 5 Plus build "ORANGE PI 5 PLUS"
