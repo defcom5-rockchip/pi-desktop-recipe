@@ -1429,6 +1429,14 @@ apt-get clean
 # our apt-get update above filled it. Empty it (first boot's apt update regenerates it).
 find /var/lib/apt/lists -type f ! -name lock -delete 2>/dev/null
 find /var/cache/apt -type f -delete 2>/dev/null   # framework pre-flights tolerate at most 1 file here too
+# initrd cache key (found 2026-12-24): the framework reuses a cached initrd when the kernel modules, bash and the
+# initramfs settings match an earlier bake (lib/functions/image/initrd.sh), but the initrd also carries /etc/os-release,
+# udev rules and files from installed packages: 8.5 shipped 8.0's os-release in its initrd, 9.0 shipped 8.5's (the
+# board's boot splash does not show the name). A hash of those, in a file the framework hashes, makes a change of any
+# of them build a new initrd.
+printf '# %s, inputs %s (cache key for the initrd; do not remove)\n' "$(grep -m1 '^PRETTY_NAME=' /etc/os-release)" \
+	"$(cat /etc/os-release /etc/udev/rules.d/* /var/lib/dpkg/status 2>/dev/null | sha256sum | cut -c1-16)" \
+	> /etc/initramfs-tools/conf.d/zz-pidesktop-release
 # Machine ID (found 2026-12-21): the framework empties /etc/machine-id and removes /var/lib/dbus/machine-id before this
 # script, but a package set up here makes the D-Bus file again. Left in place, systemd copies it into the empty
 # /etc/machine-id at first boot and every board flashed from this image has the same ID. Each board makes its own now.
