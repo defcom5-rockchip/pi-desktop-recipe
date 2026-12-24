@@ -41,7 +41,6 @@ lines = [''.join(sgr(px[2*r, c], px[2*r+1, c]) for c in range(W)) + '\x1b[0m' fo
 def centre(s): return ' ' * max(0, (W - len(s)) // 2) + s
 lines.append('')
 lines.append(f'\x1b[1;38;2;232;80;32m{centre("PLAID PI")}\x1b[0m')
-lines.append(f'\x1b[38;2;243;226;184m{centre("- 5 . 0 -")}\x1b[0m')
 open(OUT, 'w').write('\n'.join(lines) + '\n')
 # PNG preview of the swatch (10x) so it can be eyeballed without a terminal
 Image.fromarray(px.astype('uint8')).resize((PW * 12, PH * 12), Image.NEAREST).save(OUT.rsplit('.', 1)[0] + '-preview.png')

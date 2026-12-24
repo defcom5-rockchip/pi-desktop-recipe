@@ -11,7 +11,7 @@
     // no "width": fastfetch 2.57 measures the 36-column logo itself and ADDS a configured width on top, which
     // pushed the info column to column 78 and made the greeting 131 columns wide (it wrapped over the logo in any
     // terminal narrower than that, e.g. with Large Text). Without it the info starts at column 42 (97 wide in all).
-    "height": 21,
+    "height": 20,
     "padding": { "top": 1, "left": 2, "right": 3 }
   },
 
