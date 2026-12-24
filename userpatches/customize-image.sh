@@ -706,6 +706,11 @@ if [[ $PDDE == kde ]]; then
 	# Flathub offer (GNOME gets it through GNOME Software's plugin, kept below).
 	apt-get install -y -qq --no-install-recommends plasma-systemmonitor iw fastfetch zenity gir1.2-gtk-4.0 gir1.2-adw-1 flatpak >/dev/null 2>&1 || warn "desktop extras install had errors"
 	for p in zenity gir1.2-gtk-4.0 gir1.2-adw-1 flatpak; do dpkg -s "$p" >/dev/null 2>&1 || warn "KDE extras: $p NOT installed"; done
+	# Spectacle: KDE's screenshot tool, on PrtScn and Meta+Shift+S by its own default shortcut (2026-12-24; GNOME has its
+	# own). It brings OpenCV (core, imgproc), TBB, hwloc and the reference BLAS/LAPACK, about 23 MiB installed; without
+	# Recommends there is no tesseract, so its text recognition has no engine.
+	apt-get install -y -qq --no-install-recommends kde-spectacle >/dev/null \
+		&& log "screenshots: spectacle $(dpkg-query -W -f='${Version}' kde-spectacle)" || warn "spectacle install failed"
 else
 	apt-get install -y -qq --no-install-recommends gnome-system-monitor iw fastfetch dconf-cli gnome-tweaks >/dev/null 2>&1 || warn "desktop extras install had errors"
 fi

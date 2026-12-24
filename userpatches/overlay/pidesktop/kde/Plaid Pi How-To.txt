@@ -150,4 +150,10 @@ open on your phone (http://<this computer>:8930/). The phone page has
 Desktop (back to the desktop), Restart and Shut down. "Pure Audio Guide.pdf"
 in your Documents folder has every step, with pictures.
 
+
+8. Screenshots
+--------------
+Press PrtScn to launch Spectacle, KDE's built-in screenshot tool (Super+Shift+S
+does the same). Click Save or Copy in it to keep the picture.
+
 More help: https://github.com/defcom5-rockchip/pi-desktop
