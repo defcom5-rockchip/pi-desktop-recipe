@@ -3,9 +3,10 @@
 > **This branch, `orangepi5b-9.0`, is the recipe of Plaid Pi 9.0 for the Orange Pi 5B and 5** (the KDE edition built for
 > the 5B: `PIDESKTOP_BOARD=orangepi5b PIDESKTOP_DESKTOP=kde`). It is the 9.0 recipe of `main` with these changes: the
 > image ships without a `display-manager.service` link, Pure Audio's governor fix
-> ([pi-desktop issue 11](https://github.com/defcom5-rockchip/pi-desktop/issues/11)), and five commits for the GNOME
+> ([pi-desktop issue 11](https://github.com/defcom5-rockchip/pi-desktop/issues/11)), and five commits written for the GNOME
 > edition, which this release does not build (GNOME Settings `+pd3.5`, the Wi-Fi radio step with GDM, the dock, the
-> How-To and the Files add-on). Its pre-built inputs are the release **`inputs-9.0-5b`** (the 9.0 inputs with the three
+> How-To and the Files add-on). Two of them also touch files the KDE image carries: the first-login Wi-Fi step is
+> inserted at a new place for both login managers, and the copyright file names the Files add-on. Its pre-built inputs are the release **`inputs-9.0-5b`** (the 9.0 inputs with the three
 > GNOME Settings packages at `+pd3.5`), which `fetch-inputs.sh` on this branch downloads. The published image is
 > `Plaid-Pi-9.0-orangepi5b.img.zst`, 1,462,478,463 bytes, SHA-256 `6380fd13a61fc6753ddfdf669885fc3081d59506f9b1e95e1336d1c4c445c6a8`; its package list is
 > `manifest/packages-9.0-5b-kde.tsv` and its apt sources `manifest/apt-sources-9.0-5b-kde.txt`. Everything below is
@@ -115,7 +116,7 @@ internals (`armbian_kernel_config` option arrays, `apt_find_upstream_package_ver
 2. Put this recipe in place and fetch the pre-built inputs:
 
    ```sh
-   git clone -b orangepi5-plus https://github.com/defcom5-rockchip/pi-desktop-recipe.git   # Plaid Pi 9.0 for the 5B and 5: -b orangepi5b-9.0
+   git clone -b orangepi5b-9.0 https://github.com/defcom5-rockchip/pi-desktop-recipe.git   # this branch (Plaid Pi Plus 9.0: -b orangepi5-plus)
    cp -r pi-desktop-recipe/userpatches .          # into the armbian-build checkout
    cp pi-desktop-recipe/framework/config/sources/git_sources.json config/sources/   # firmware pin (9.0)
    (cd pi-desktop-recipe && ./fetch-inputs.sh)    # downloads about 110 MB into pi-desktop-recipe/userpatches/…
