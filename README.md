@@ -2,7 +2,8 @@
 
 This repository is the complete build recipe for **Plaid Pi Plus 9.0**, the Orange Pi 5 Plus edition of Plaid Pi (formerly Pi-Desktop; 4.5 was built but never
 published), a desktop Linux image for the **Orange Pi 5 Plus** (Rockchip RK3588; the 9.0 release image, KDE Plasma 6.6)
-and the **Orange Pi 5B** (RK3588S; the 6.0 release image, GNOME 50). It is an
+and the **Orange Pi 5B** and 5 (RK3588S; Plaid Pi 9.0, KDE Plasma 6.6, built from the branch `orangepi5b-9.0`; their
+images up to 6.0 were GNOME 50). It is an
 [Armbian build framework](https://github.com/armbian/build) `userpatches/` layer: Ubuntu 26.04 LTS "Resolute" with
 GNOME 50 or KDE Plasma 6.6 on the Rockchip vendor 6.1 kernel — Armbian's `rk-6.1-rkr7.2` tree merged with upstream stable
 Linux 6.1.191 (kernel version string `6.1.191-vendor-rk35xx`) — plus the Plaid Pi additions:
