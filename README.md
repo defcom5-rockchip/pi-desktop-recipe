@@ -53,7 +53,7 @@ at build time, or is a pre-built input attached to a GitHub release of this repo
 
 | Path | What it is |
 | --- | --- |
-| `userpatches/` | The Armbian `userpatches/` directory, as used for the release build. Copy it into an Armbian build checkout as-is. |
+| `userpatches/` | The Armbian `userpatches/` directory. The tag `inputs-9.0` has it as used for the 9.0 release build; `main` may carry changes made since for the next images. Copy it into an Armbian build checkout as-is. |
 | `userpatches/config-pidesktop3.conf` | Board/branch/release selection plus the framework hooks (pinned kernel and U-Boot sources, kernel-config hooks, apt policy, armbian-config removal, version hand-over). |
 | `userpatches/customize-image.sh` | The Plaid Pi layer: runs as root inside the image chroot at the end of Armbian's customize step. Every step logs `I: [pi-desktop]` / `W: [pi-desktop]`. |
 | `userpatches/overlay/pidesktop/` | Files installed into the image by `customize-image.sh` (bind-mounted at `/tmp/overlay` during the build). |
