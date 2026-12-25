@@ -1,5 +1,17 @@
 # Plaid Pi Plus 9.0 — build recipe
 
+> **This branch, `orangepi5b-9.0`, is the recipe of Plaid Pi 9.0 for the Orange Pi 5B and 5** (the KDE edition built for
+> the 5B: `PIDESKTOP_BOARD=orangepi5b PIDESKTOP_DESKTOP=kde`). It is the 9.0 recipe of `main` with these changes: the
+> image ships without a `display-manager.service` link, Pure Audio's governor fix
+> ([pi-desktop issue 11](https://github.com/defcom5-rockchip/pi-desktop/issues/11)), and five commits for the GNOME
+> edition, which this release does not build (GNOME Settings `+pd3.5`, the Wi-Fi radio step with GDM, the dock, the
+> How-To and the Files add-on). Its pre-built inputs are the release **`inputs-9.0-5b`** (the 9.0 inputs with the three
+> GNOME Settings packages at `+pd3.5`), which `fetch-inputs.sh` on this branch downloads. The published image is
+> `Plaid-Pi-9.0-orangepi5b.img.zst`, 1,462,478,463 bytes, SHA-256 `6380fd13a61fc6753ddfdf669885fc3081d59506f9b1e95e1336d1c4c445c6a8`; its package list is
+> `manifest/packages-9.0-5b-kde.tsv` and its apt sources `manifest/apt-sources-9.0-5b-kde.txt`. Everything below is
+> the 9.0 text of `main`, written for the Orange Pi 5 Plus release; where it says `inputs-9.0`, `orangepi5-plus` or
+> the 5 Plus image, read this branch's names.
+
 This repository is the complete build recipe for **Plaid Pi Plus 9.0**, the Orange Pi 5 Plus edition of Plaid Pi (formerly Pi-Desktop; 4.5 was built but never
 published), a desktop Linux image for the **Orange Pi 5 Plus** (Rockchip RK3588; the 9.0 release image, KDE Plasma 6.6)
 and the **Orange Pi 5B** (RK3588S; the 6.0 release image, GNOME 50). It is an
@@ -78,6 +90,7 @@ at build time, or is a pre-built input attached to a GitHub release of this repo
 | `kernel-config/config-6.1.191-vendor-rk35xx` | `/boot/config-6.1.191-vendor-rk35xx` of the 9.0 release image, the same file as 8.5's and 8.0's (the config the shipped kernel was actually built with; the 6.5, 7.0 and 7.5 images differ in one line, `# CONFIG_DRM_VGEM is not set`). `config-6.1.189-vendor-rk35xx` is the 5.0–6.0 kernel's, `config-6.1.172-vendor-rk35xx` the 4.0 kernel's. |
 | `manifest/packages-9.0-kde.tsv` | `dpkg-query -W` of the 9.0 release image (Orange Pi 5 Plus, KDE), read from the image file: every package installed in the image, with its version. `packages-8.0-kde.tsv`, `packages-7.5-kde.tsv`, `packages-7.0-kde.tsv`, `packages-6.5-kde.tsv`, `packages-6.0.tsv` (5B, GNOME), `packages-6.0-kde.tsv`, `-5.5`, `-5.0` and `-4.0` are the earlier lists. |
 | `manifest/apt-sources-9.0-kde.txt` | `apt-cache policy` over the 9.0 release image's own sources, pins and package lists, as built: the archives and pins the image updates from (the earlier releases' lists sit next to it). |
+| `manifest/packages-9.0-5b-kde.tsv`, `manifest/apt-sources-9.0-5b-kde.txt` | The same two lists read from the Plaid Pi 9.0 image for the Orange Pi 5B and 5 (KDE; branch `orangepi5b-9.0`). |
 | `SOURCES.md` | Where every rebuilt or binary component comes from and under which licence. |
 | `ARTWORK.md` | The Plaid Pi artwork and its licence (CC BY-SA 4.0). |
 | `LICENSE`, `LICENSES/` | The licence texts: GPL-3.0 (the recipe), CC BY-SA 4.0 (the artwork), GPL-2.0 (kernel patches and Armbian's files) and LGPL-2.1 (`libpidesktop-ffmali`, the mpv patches). |
@@ -102,7 +115,7 @@ internals (`armbian_kernel_config` option arrays, `apt_find_upstream_package_ver
 2. Put this recipe in place and fetch the pre-built inputs:
 
    ```sh
-   git clone -b orangepi5-plus https://github.com/defcom5-rockchip/pi-desktop-recipe.git
+   git clone -b orangepi5-plus https://github.com/defcom5-rockchip/pi-desktop-recipe.git   # Plaid Pi 9.0 for the 5B and 5: -b orangepi5b-9.0
    cp -r pi-desktop-recipe/userpatches .          # into the armbian-build checkout
    cp pi-desktop-recipe/framework/config/sources/git_sources.json config/sources/   # firmware pin (9.0)
    (cd pi-desktop-recipe && ./fetch-inputs.sh)    # downloads about 110 MB into pi-desktop-recipe/userpatches/…
@@ -118,6 +131,8 @@ internals (`armbian_kernel_config` option arrays, `apt_find_upstream_package_ver
    ```sh
    # the 9.0 release image: Orange Pi 5 Plus, KDE edition
    sudo env PREFER_DOCKER=no PIDESKTOP_BOARD=orangepi5-plus ./compile.sh PIDESKTOP_BOARD=orangepi5-plus PIDESKTOP_DESKTOP=kde pidesktop3
+   # Plaid Pi 9.0 for the Orange Pi 5B and 5: KDE edition (branch orangepi5b-9.0)
+   sudo env PREFER_DOCKER=no PIDESKTOP_BOARD=orangepi5b ./compile.sh PIDESKTOP_BOARD=orangepi5b PIDESKTOP_DESKTOP=kde pidesktop3
    # the Orange Pi 5B GNOME image (6.0's form)
    sudo env PREFER_DOCKER=no ./compile.sh pidesktop3
    ```
@@ -141,7 +156,7 @@ internals (`armbian_kernel_config` option arrays, `apt_find_upstream_package_ver
    output/images/Pi-Desktop_26.11.0-trunk_Orangepi5-plus_resolute_vendor_6.1.191_kde-plasma_desktop.img
    output/images/Pi-Desktop_26.11.0-trunk_Orangepi5-plus_resolute_vendor_6.1.191_kde-plasma_desktop.img.sha
    output/images/Pi-Desktop_26.11.0-trunk_Orangepi5-plus_resolute_vendor_6.1.191_kde-plasma_desktop.img.txt
-   (a 5B GNOME build is named …_Orangepi5b_resolute_vendor_6.1.191_gnome_desktop.img)
+   (a 5B build is named …_Orangepi5b_resolute_vendor_6.1.191_kde-plasma_desktop.img, or …_gnome_desktop.img for GNOME)
    ```
 
    (`COMPRESS_OUTPUTIMAGE=sha,img` leaves a raw image plus checksum; the published `.img.zst` is that file
