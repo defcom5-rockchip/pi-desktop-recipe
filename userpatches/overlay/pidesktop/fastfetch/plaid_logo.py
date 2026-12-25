@@ -43,6 +43,6 @@ def centre(s): return ' ' * max(0, (W - len(s)) // 2) + s
 lines.append('')
 lines.append(f'\x1b[1;38;2;232;80;32m{centre(WORD)}\x1b[0m')
 open(OUT, 'w').write('\n'.join(lines) + '\n')
-# PNG preview of the swatch (10x) so it can be eyeballed without a terminal
+# PNG preview of the swatch (12x) so it can be eyeballed without a terminal
 Image.fromarray(px.astype('uint8')).resize((PW * 12, PH * 12), Image.NEAREST).save(OUT.rsplit('.', 1)[0] + '-preview.png')
 print(f'wrote {OUT}: {W}x{len(lines)} cells (swatch {W}x{H} + wordmark)')
