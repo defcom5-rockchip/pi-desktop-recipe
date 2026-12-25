@@ -119,8 +119,14 @@ start(){
     done
   fi
   if [ -n "${PA_CPU:-}" ] && [ "$PA_CPU" != 0 ]; then
-    g=/sys/devices/system/cpu/cpu$PA_CPU/cpufreq/scaling_governor
-    if [ -w "$g" ]; then save gov "$(cat $g)"; echo performance > "$g" && log "CPU $PA_CPU cluster: performance governor"; fi
+    c=$SYS/devices/system/cpu/cpu$PA_CPU/cpufreq
+    if [ -w "$c/scaling_governor" ]; then
+      v=$(cat "$c/scaling_governor"); save gov "$v"
+      # a governor switched back starts again with the kernel's defaults (Armbian tunes ondemand at boot):
+      # keep the cluster's own settings of the old governor too
+      for f in "$c/$v"/*; do [ -f "$f" ] && [ -w "$f" ] && save govset "${f##*/}:$(cat "$f")"; done
+      echo performance > "$c/scaling_governor" && log "CPU $PA_CPU cluster: performance governor"
+    fi
   fi
   audio_block
   user_audio stop
@@ -131,7 +137,13 @@ start(){
 stop(){
   [ -f "$STATE" ] || return 0
   v=$(saved irq); [ -n "$v" ] && echo "${v#*:}" > "/proc/irq/${v%%:*}/smp_affinity_list" 2>/dev/null
-  v=$(saved gov); [ -n "$v" ] && echo "$v" > "/sys/devices/system/cpu/cpu$PA_CPU/cpufreq/scaling_governor" 2>/dev/null
+  v=$(saved gov)
+  if [ -n "$v" ]; then
+    c=$SYS/devices/system/cpu/cpu$PA_CPU/cpufreq
+    echo "$v" > "$c/scaling_governor" 2>/dev/null
+    for s in $(sed -n 's/^govset=//p' "$STATE"); do echo "${s#*:}" > "$c/$v/${s%%:*}" 2>/dev/null; done
+    grep -q '^govset=' "$STATE" && log "CPU $PA_CPU cluster: $v governor back, with its settings"
+  fi
   for a in $(sed -n 's/^bt=//p' "$STATE"); do
     busctl set-property org.bluez "$a" org.bluez.Adapter1 Powered b true && log "Bluetooth back on (${a##*/})"
   done
