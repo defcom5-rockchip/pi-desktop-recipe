@@ -586,10 +586,10 @@ elif apt-get install -y -qq --no-install-recommends python3-nautilus >/dev/null 
 else
 	warn "python3-nautilus install failed — no Open in Terminator or Add as Network Drive in Files"
 fi
-# Terminator look (approved live 2026-09-26): navy/cream/orange Plaid palette, Ubuntu Sans Mono 13, window
-# 1480x1040 = 147 cols, room for the fastfetch greeting (its info column starts at col 78). Replaces the transparent-black skel config Armbian's desktop base lays
-# down. Skel, not /etc/xdg: a user config always wins over the system one (no merge), and Terminator only reads the first
-# existing $XDG_CONFIG_DIRS entry. Reaches new accounts only.
+# Terminator look (approved live 2026-09-26): navy/cream/orange Plaid palette, Ubuntu Sans Mono 13, window 1480x1040 =
+# 147 cols, room for the fastfetch greeting (97 columns wide; its info column starts at column 42). Replaces the
+# transparent-black skel config Armbian's desktop base lays down. Skel, not /etc/xdg: a user config always wins over the
+# system one (no merge), and Terminator only reads the first existing $XDG_CONFIG_DIRS entry. Reaches new accounts only.
 [[ $PDDE == gnome ]] && { install -Dm0644 -o root -g root "$OV"/etc/skel/.config/terminator/config /etc/skel/.config/terminator/config && log "terminator: Plaid config in /etc/skel"; }
 # Session killed by systemd-oomd during a big copy (2026-09-26): Nautilus is D-Bus activated without a systemd unit,
 # so it ran inside the session bus's cgroup (dbus.service); the copy's page cache was charged there and oomd killed
