@@ -95,6 +95,7 @@ start(){
       return 0
     fi
   fi
+  [ -f "$STATE" ] && stop   # a start after a start: put things back first, or the second run would save "performance" as the governor to restore
   : > "$STATE"
   stage_mount
   if [ "${PA_WIFI_OFF:-0}" = 1 ] && eth_up; then
@@ -121,7 +122,7 @@ start(){
   if [ -n "${PA_CPU:-}" ] && [ "$PA_CPU" != 0 ]; then
     c=$SYS/devices/system/cpu/cpu$PA_CPU/cpufreq
     if [ -w "$c/scaling_governor" ]; then
-      v=$(cat "$c/scaling_governor"); save gov "$v"
+      v=$(cat "$c/scaling_governor"); save gov "$v"; save govdir "$c"
       # a governor switched back starts again with the kernel's defaults (Armbian tunes ondemand at boot):
       # keep the cluster's own settings of the old governor too
       for f in "$c/$v"/*; do [ -f "$f" ] && [ -w "$f" ] && save govset "${f##*/}:$(cat "$f")"; done
@@ -139,10 +140,20 @@ stop(){
   v=$(saved irq); [ -n "$v" ] && echo "${v#*:}" > "/proc/irq/${v%%:*}/smp_affinity_list" 2>/dev/null
   v=$(saved gov)
   if [ -n "$v" ]; then
-    c=$SYS/devices/system/cpu/cpu$PA_CPU/cpufreq
-    echo "$v" > "$c/scaling_governor" 2>/dev/null
-    for s in $(sed -n 's/^govset=//p' "$STATE"); do echo "${s#*:}" > "$c/$v/${s%%:*}" 2>/dev/null; done
-    grep -q '^govset=' "$STATE" && log "CPU $PA_CPU cluster: $v governor back, with its settings"
+    # the folder start saved: PA_CPU is read again at stop and may have been edited since (a state file from before
+    # the folder was saved falls back to PA_CPU)
+    c=$(saved govdir); [ -n "$c" ] || c=$SYS/devices/system/cpu/cpu$PA_CPU/cpufreq
+    { echo "$v" > "$c/scaling_governor"; } 2>/dev/null
+    # twice: the kernel refuses some settings until another is back (conservative: down_threshold must be below
+    # up_threshold, and the files come in alphabetical order)
+    for pass in 1 2; do
+      while IFS= read -r s; do { printf '%s\n' "${s#*:}" > "$c/$v/${s%%:*}"; } 2>/dev/null; done < <(sed -n 's/^govset=//p' "$STATE")
+    done
+    n=${c%/cpufreq}; n=${n##*/cpu}; bad=0
+    while IFS= read -r s; do [ "$(cat "$c/$v/${s%%:*}" 2>/dev/null)" = "${s#*:}" ] || bad=$((bad + 1)); done < <(sed -n 's/^govset=//p' "$STATE")
+    if [ "$(cat "$c/scaling_governor" 2>/dev/null)" != "$v" ]; then log "CPU $n cluster: the $v governor did not come back"
+    elif [ "$bad" -gt 0 ]; then log "CPU $n cluster: $v governor back, but $bad of its settings did not take"
+    elif grep -q '^govset=' "$STATE"; then log "CPU $n cluster: $v governor back, with its settings"; fi
   fi
   for a in $(sed -n 's/^bt=//p' "$STATE"); do
     busctl set-property org.bluez "$a" org.bluez.Adapter1 Powered b true && log "Bluetooth back on (${a##*/})"
